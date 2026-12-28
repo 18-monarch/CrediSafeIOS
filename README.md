@@ -63,4 +63,6 @@ The project intentionally contains no signing certificates, provisioning profile
 
 Before TestFlight, complete simulator tests, physical-device tests, background/lock-screen checks, offline recovery checks, platform-aware server validation, privacy disclosures, support details, Apple review, and distribution signing.
 
+The iOS client identifies its platform during sign-in and reads lifetime XP, points, level and verified-trip count from the canonical account response. iOS reward finalization remains disabled on both client and server until physical-iPhone telemetry calibration and platform-specific server verification pass. A successful iOS build alone is not a release candidate.
+
 See docs/ANDROID_PARITY.md and docs/TESTING_AND_DISTRIBUTION.md.
