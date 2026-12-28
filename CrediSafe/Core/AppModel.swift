@@ -18,9 +18,21 @@ final class AppModel: ObservableObject {
     private var accessExpiry: Date = .distantPast
 
     var isAuthenticated: Bool { accessToken != nil }
-    var verifiedXP: Int { trips.filter { $0.status == "VALIDATED" }.reduce(0) { $0 + ($1.xp ?? 0) } }
-    var verifiedPoints: Int { trips.filter { $0.status == "VALIDATED" }.reduce(0) { $0 + ($1.rewardPoints ?? 0) } }
-    var verifiedTripCount: Int { trips.filter { $0.status == "VALIDATED" }.count }
+    // Prefer backend-owned account totals; trip-list pagination is a display/history view,
+    // not the authoritative lifetime ledger.
+    var verifiedXP: Int {
+        account?.progression?.totalXp ??
+            trips.filter { $0.status == "VALIDATED" }.reduce(0) { $0 + ($1.xp ?? 0) }
+    }
+    var verifiedPoints: Int {
+        account?.progression?.rewardPoints ??
+            trips.filter { $0.status == "VALIDATED" }.reduce(0) { $0 + ($1.rewardPoints ?? 0) }
+    }
+    var verifiedTripCount: Int {
+        account?.progression?.verifiedTripCount ??
+            trips.filter { $0.status == "VALIDATED" }.count
+    }
+    var currentLevel: Int { account?.progression?.currentLevel ?? 1 }
 
     private var currentUserId: String? {
         account?.account.id ?? UserDefaults.standard.string(forKey: "credisafe_user_id")
@@ -55,7 +67,8 @@ final class AppModel: ObservableObject {
                 deviceId: KeychainStore.deviceId,
                 email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                 password: password,
-                name: cleanName?.isEmpty == true ? nil : cleanName
+                name: cleanName?.isEmpty == true ? nil : cleanName,
+                platform: "IOS"
             )
             let response: AuthResponse = try await APIClient.shared.post("auth/session", body: request)
             try persist(response)
@@ -175,7 +188,10 @@ final class AppModel: ObservableObject {
         do {
             let token = try await validToken()
             guard let userId = currentUserId else { throw CrediSafeError.notAuthenticated }
-            _ = await SyncEngine.syncPending(token: token, userId: userId)
+            // Explicit user retry also replays previously uploaded SERVER_PENDING
+            // evidence with the same trip ID/chunk indexes. Server idempotency prevents
+            // duplicate records or awards when the iOS validator is eventually enabled.
+            _ = await SyncEngine.syncPending(token: token, userId: userId, includeServerPending: true)
             localTrips = LocalTripStore.shared.all(userId: userId)
             await reloadAccountData()
         } catch {
