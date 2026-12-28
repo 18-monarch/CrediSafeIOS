@@ -13,6 +13,7 @@ settings:
     ENABLE_PREVIEWS: "YES"
     SUPPORTS_MACCATALYST: "NO"
     GENERATE_INFOPLIST_FILE: "NO"
+    CREDISAFE_API_BASE_URL: "https://credisafeandroid.onrender.com/v1/"
 targets:
   CrediSafe:
     type: application
