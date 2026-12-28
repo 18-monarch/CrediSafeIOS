@@ -66,7 +66,7 @@ struct AccountView: View {
             .navigationTitle("Account")
             .sheet(isPresented: $showingDeleteAccount) {
                 DeleteAccountSheet(
-                    requiresPassword: model.account?.account.accountType == "password",
+                    requiresPassword: model.account?.account.accountType.uppercased() == "PASSWORD",
                     websiteAccountRemains: model.account?.website.linked == true
                 ) { password, confirmation in
                     Task {
