@@ -1,0 +1,28 @@
+# Xcode
+.DS_Store
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM*
+*.xcarchive
+CrediSafe.xcodeproj/
+
+# Signing and credentials
+*.p12
+*.mobileprovision
+*.provisionprofile
+Secrets.xcconfig
+.env
+.env.*
+!.env.example
+
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+TestResults/
+release-output/

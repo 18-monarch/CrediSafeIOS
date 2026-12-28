@@ -14,7 +14,9 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
 
     private let locationManager = CLLocationManager()
     private let motionManager = CMMotionManager()
+    private let activityManager = CMMotionActivityManager()
     private var activeId: String?
+    private var activeUserId: String?
     private var startedAt: Date?
     private var previousLocation: CLLocation?
     private var currentLocation: CLLocation?
@@ -27,6 +29,9 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
     private var lastPersistedMotionAt: Int64 = 0
     private var lastHeaderCheckpointAt: Int64 = 0
     private var trueNorthAvailable = false
+    private var mobilityMode = "UNKNOWN"
+    private var mobilityConfidence = 0
+    private var mobilityReason: String?
     private let detector = MotionEventDetector()
 
     override init() {
@@ -40,8 +45,9 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         locationManager.showsBackgroundLocationIndicator = true
     }
 
-    func start() throws {
+    func start(userId: String?) throws {
         guard !isRecording else { return }
+        guard let userId, !userId.isEmpty else { throw CrediSafeError.notAuthenticated }
         let status = locationManager.authorizationStatus
         guard status == .authorizedAlways || status == .authorizedWhenInUse else {
             statusMessage = "Location permission is required. Choose Allow While Using App to start."
@@ -55,6 +61,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         let id = UUID().uuidString.lowercased()
         let start = Date()
         activeId = id
+        activeUserId = userId
         startedAt = start
         previousLocation = nil
         currentLocation = nil
@@ -71,6 +78,9 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         elapsedSeconds = 0
         lastPersistedMotionAt = 0
         lastHeaderCheckpointAt = Int64(start.timeIntervalSince1970 * 1000)
+        mobilityMode = "UNKNOWN"
+        mobilityConfidence = 0
+        mobilityReason = "iOS activity classification is collecting evidence."
 
         let initial = makeDraft(endedAt: nil, classification: "RECORDING", state: "RECORDING")
         try LocalTripStore.shared.beginRecording(initial)
@@ -78,6 +88,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         isRecording = true
         statusMessage = "Recording · location indicator active"
         startMotion()
+        startActivityRecognition()
         locationManager.startUpdatingLocation()
     }
 
@@ -85,6 +96,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         guard isRecording, let id = activeId, let start = startedAt else { return nil }
         locationManager.stopUpdatingLocation()
         motionManager.stopDeviceMotionUpdates()
+        activityManager.stopActivityUpdates()
         let end = Date()
         isRecording = false
 
@@ -101,11 +113,14 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             sensorQuality: sensorQuality,
             telemetryQuality: telemetryQuality,
             sampleCount: samples.count,
-            integrityFlags: integrityFlags
+            integrityFlags: integrityFlags,
+            mobilityMode: mobilityMode,
+            mobilityConfidence: mobilityConfidence
         )
 
-        var draft = TripDraft(
+        let draft = TripDraft(
             id: id,
+            userId: activeUserId,
             startedAt: Int64(start.timeIntervalSince1970 * 1000),
             endedAt: Int64(end.timeIntervalSince1970 * 1000),
             distanceM: distanceM,
@@ -121,7 +136,10 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             samples: samples,
             events: events,
             syncState: decision.syncState,
-            lastSyncError: decision.reason
+            lastSyncError: decision.reason,
+            mobilityMode: mobilityMode,
+            mobilityConfidence: mobilityConfidence,
+            mobilityReason: mobilityReason
         )
         do {
             try LocalTripStore.shared.save(draft)
@@ -129,12 +147,16 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
                 ? "Journey saved on this iPhone · awaiting server verification"
                 : "Journey retained on this iPhone · not sent for rewards"
         } catch {
-            draft.syncState = "INTERRUPTED"
-            draft.lastSyncError = "Final local save failed: \(error.localizedDescription)"
+            LocalTripStore.shared.updateState(
+                id: id,
+                state: "INTERRUPTED",
+                error: "Final local save failed: \(error.localizedDescription)"
+            )
             statusMessage = "Local evidence save failed. This journey is not eligible for upload."
         }
 
         activeId = nil
+        activeUserId = nil
         startedAt = nil
         previousLocation = nil
         currentLocation = nil
@@ -142,14 +164,18 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
     }
 
     func cancel() {
+        guard let id = activeId else { return }
         locationManager.stopUpdatingLocation()
         motionManager.stopDeviceMotionUpdates()
+        activityManager.stopActivityUpdates()
         isRecording = false
+        let partial = makeDraft(endedAt: nil, classification: "INTERRUPTED", state: "INTERRUPTED")
+        try? LocalTripStore.shared.save(partial)
         activeId = nil
+        activeUserId = nil
         startedAt = nil
         previousLocation = nil
         currentLocation = nil
-        // Keep the local recording as interrupted rather than deleting evidence.
         statusMessage = "Recording stopped · partial evidence retained locally"
     }
 
@@ -159,7 +185,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         state: String
     ) -> TripDraft {
         let start = startedAt ?? Date()
-        let duration = max(0, Int64((Date().timeIntervalSince(start)) * 1000))
+        let duration = max(0, Int64(Date().timeIntervalSince(start) * 1000))
         let gpsQuality = gpsQualityCount > 0 ? gpsQualityTotal / Double(gpsQualityCount) : 0
         let motionCoverage = samples.filter { $0.longAcc != nil && $0.latAcc != nil }.count
         let sensorQuality = samples.isEmpty ? 0 : Double(motionCoverage) / Double(samples.count)
@@ -167,6 +193,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         let averageSpeed = duration > 0 ? distanceM * 3_600 / Double(duration) : 0
         return TripDraft(
             id: activeId ?? UUID().uuidString.lowercased(),
+            userId: activeUserId,
             startedAt: Int64(start.timeIntervalSince1970 * 1000),
             endedAt: endedAt,
             distanceM: distanceM,
@@ -182,16 +209,21 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             samples: samples,
             events: events,
             syncState: state,
-            lastSyncError: nil
+            lastSyncError: nil,
+            mobilityMode: mobilityMode,
+            mobilityConfidence: mobilityConfidence,
+            mobilityReason: mobilityReason
         )
     }
 
     private func failClosedForStorage(_ error: Error) {
         locationManager.stopUpdatingLocation()
         motionManager.stopDeviceMotionUpdates()
+        activityManager.stopActivityUpdates()
         isRecording = false
         statusMessage = "Local evidence storage failed. Recording stopped; this journey will not be uploaded."
         activeId = nil
+        activeUserId = nil
         startedAt = nil
     }
 
@@ -227,6 +259,37 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             guard let motion else { return }
             self?.processMotion(motion)
         }
+    }
+
+    private func startActivityRecognition() {
+        guard CMMotionActivityManager.isActivityAvailable() else { return }
+        activityManager.startActivityUpdates(to: .main) { [weak self] activity in
+            guard let activity else { return }
+            Task { @MainActor in
+                self?.applyActivity(activity)
+            }
+        }
+    }
+
+    private func applyActivity(_ activity: CMMotionActivity) {
+        guard isRecording else { return }
+        let confidence: Int
+        switch activity.confidence {
+        case .high: confidence = 90
+        case .medium: confidence = 60
+        case .low: confidence = 25
+        @unknown default: confidence = 0
+        }
+        let mode: String
+        if activity.automotive { mode = "DRIVING" }
+        else if activity.walking { mode = "WALKING" }
+        else if activity.running { mode = "RUNNING" }
+        else if activity.cycling { mode = "BICYCLE" }
+        else if activity.stationary { mode = "STILL" }
+        else { mode = "UNKNOWN" }
+        mobilityMode = mode
+        mobilityConfidence = confidence
+        mobilityReason = "Core Motion activity classification: \(mode), confidence \(confidence)%."
     }
 
     private func processMotion(_ motion: CMDeviceMotion) {
@@ -344,12 +407,16 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
                   location.horizontalAccuracy <= 70,
                   abs(location.timestamp.timeIntervalSinceNow) <= 5 else { continue }
 
+            if location.sourceInformation?.isSimulatedBySoftware == true {
+                integrityFlags.append("mock_location_detected")
+            }
+
             if let previous = previousLocation {
                 let dt = location.timestamp.timeIntervalSince(previous.timestamp)
                 let segment = previous.distance(from: location)
                 if dt > 0 && dt <= 20 {
                     let impliedSpeed = segment / dt
-                    if impliedSpeed <= 80 {
+                    if impliedSpeed <= 220.0 / 3.6 && segment <= 1_500 {
                         distanceM += segment
                     } else {
                         integrityFlags.append("suspicious_gps_jump")
@@ -359,6 +426,9 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             previousLocation = location
             currentLocation = location
             let speed = location.speed >= 0 ? location.speed * 3.6 : 0
+            if speed > 220 {
+                integrityFlags.append("impossible_speed_detected")
+            }
             currentSpeedKmh = speed
             maxSpeedKmh = max(maxSpeedKmh, speed)
 

@@ -39,8 +39,8 @@ final class CoreModelTests: XCTestCase {
         XCTAssertEqual(Array(value.prefix(2)), [0x1f, 0x8b])
     }
 
-    func testTripQueueSerializationPreservesStableTripIdAndState() throws {
-        let trip = TripDraft(
+    func testTripQueueSerializationPreservesAccountAndStableId() throws {
+        var trip = TripDraft(
             id: "stable-trip-id",
             startedAt: 100,
             endedAt: 200,
@@ -59,9 +59,54 @@ final class CoreModelTests: XCTestCase {
             syncState: "FAILED",
             lastSyncError: "offline"
         )
+        trip.userId = "owner-1"
         let restored = try JSONDecoder().decode(TripDraft.self, from: JSONEncoder().encode(trip))
         XCTAssertEqual(restored.id, trip.id)
+        XCTAssertEqual(restored.userId, "owner-1")
         XCTAssertEqual(restored.syncState, "FAILED")
         XCTAssertEqual(restored.lastSyncError, "offline")
+    }
+
+    func testServerTripDecodesSnakeCaseAndNumericStrings() throws {
+        let json = Data("""
+        {
+          "id":"trip-1",
+          "started_at":"2026-12-28T12:00:00.000Z",
+          "ended_at":null,
+          "distance_m":"1250.5",
+          "duration_ms":120000,
+          "avg_speed_kmh":"37.5",
+          "max_speed_kmh":60,
+          "safety_score":92,
+          "xp":"18",
+          "reward_points":9,
+          "status":"VALIDATED",
+          "eligibility_reason":null,
+          "engine_version":"XP_RULESET_V2",
+          "trip_classification":"ELIGIBLE",
+          "telemetry_available":true
+        }
+        """.utf8)
+        let trip = try JSONDecoder().decode(ServerTrip.self, from: json)
+        XCTAssertEqual(trip.id, "trip-1")
+        XCTAssertEqual(trip.distanceM, 1_250.5)
+        XCTAssertEqual(trip.xp, 18)
+        XCTAssertEqual(trip.rewardPoints, 9)
+    }
+
+    func testEligibilityBlocksLowMotionCoverageAndAllowsQualifiedEvidence() {
+        let blocked = TripEligibilityPolicy.assess(
+            distanceM: 1_000, durationMs: 180_000, gpsQuality: 0.9,
+            sensorQuality: 0.1, telemetryQuality: 0.6, sampleCount: 100,
+            integrityFlags: [], mobilityMode: "DRIVING", mobilityConfidence: 90
+        )
+        XCTAssertEqual(blocked.syncState, "NOT_ELIGIBLE")
+
+        let eligible = TripEligibilityPolicy.assess(
+            distanceM: 1_000, durationMs: 180_000, gpsQuality: 0.9,
+            sensorQuality: 0.8, telemetryQuality: 0.86, sampleCount: 100,
+            integrityFlags: [], mobilityMode: "DRIVING", mobilityConfidence: 90
+        )
+        XCTAssertEqual(eligible.syncState, "PENDING")
     }
 }

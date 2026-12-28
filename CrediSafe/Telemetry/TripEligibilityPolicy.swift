@@ -7,9 +7,8 @@ struct TripEligibilityDecision {
 }
 
 enum TripEligibilityPolicy {
-    // Mirrors the conservative minimums in Android TripValidityEngine.
-    // iOS additionally requires measured vehicle-axis motion coverage until the
-    // Core Motion mapping has been calibrated on physical devices.
+    // Mirrors Android XP_RULESET_V2 eligibility minimums. iOS applies one
+    // additional conservative motion-coverage gate until device axes are calibrated.
     static func assess(
         distanceM: Double,
         durationMs: Int64,
@@ -17,8 +16,26 @@ enum TripEligibilityPolicy {
         sensorQuality: Double,
         telemetryQuality: Double,
         sampleCount: Int,
-        integrityFlags: [String]
+        integrityFlags: [String],
+        mobilityMode: String,
+        mobilityConfidence: Int
     ) -> TripEligibilityDecision {
+        let mode = mobilityMode.uppercased()
+        if ["WALKING", "RUNNING", "BICYCLE", "STILL"].contains(mode), mobilityConfidence >= 75 {
+            return TripEligibilityDecision(
+                classification: "INVALID",
+                syncState: "NOT_ELIGIBLE",
+                reason: "Not sent for rewards: device activity was classified as \(mode.lowercased()) with high confidence."
+            )
+        }
+        if mode == "POSSIBLE_RAIL_TRANSIT", mobilityConfidence >= 70 {
+            return TripEligibilityDecision(
+                classification: "SUSPICIOUS",
+                syncState: "NOT_ELIGIBLE",
+                reason: "Not sent for rewards: device activity may represent rail or transit movement."
+            )
+        }
+
         let suspicious = integrityFlags.contains {
             $0.hasPrefix("suspicious_gps_jump") ||
             $0.hasPrefix("mock_location") ||

@@ -60,9 +60,10 @@ struct RewardsView: View {
     private var level: String {
         switch model.verifiedXP {
         case 5_500...: return "Legend"
-        case 3_500..<5_500: return "Platinum"
-        case 2_000..<3_500: return "Gold"
-        case 1_000..<2_000: return "Silver"
+        case 3_500..<5_500: return "Diamond"
+        case 2_000..<3_500: return "Platinum"
+        case 1_000..<2_000: return "Gold"
+        case 500..<1_000: return "Silver"
         default: return "Bronze"
         }
     }
@@ -77,7 +78,7 @@ struct RewardsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Current level").font(.headline)
                         Text(level).font(.title.bold()).foregroundStyle(CrediSafeTheme.accent)
-                        Text("Level display follows existing CrediSafe XP thresholds. Redemption and leaderboard actions are not enabled in this iOS beta.")
+                        Text("Level display follows existing CrediSafe XP tiers. Redemption and leaderboard actions are not enabled in this iOS beta.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     .padding(18)

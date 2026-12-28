@@ -11,7 +11,7 @@ final class LocalTripStore {
 
     private init() {
         openDatabase()
-        markInterruptedRecordings()
+        markInterruptedWork()
     }
 
     deinit {
@@ -43,6 +43,7 @@ final class LocalTripStore {
                     updated_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_trips_sync_state ON trips(sync_state);
+                CREATE INDEX IF NOT EXISTS idx_trips_owner ON trips(json_extract(payload, '$.userId'));
                 CREATE TABLE IF NOT EXISTS trip_samples (
                     trip_id TEXT NOT NULL,
                     sample_index INTEGER NOT NULL,
@@ -180,12 +181,28 @@ final class LocalTripStore {
         }
     }
 
+    private func deleteRows(_ table: String, tripId: String) throws {
+        guard let database else { throw CrediSafeError.storage("Database is unavailable.") }
+        let allowedTables = ["trip_samples", "trip_events"]
+        guard allowedTables.contains(table) else { throw CrediSafeError.storage("Invalid local table.") }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "DELETE FROM \(table) WHERE trip_id=?", -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw CrediSafeError.storage("Could not prepare local evidence replacement.")
+        }
+        defer { sqlite3_finalize(statement) }
+        bind(tripId, to: statement, at: 1)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw CrediSafeError.storage(String(cString: sqlite3_errmsg(database)))
+        }
+    }
+
     func save(_ trip: TripDraft) throws {
         try execute("BEGIN IMMEDIATE TRANSACTION;")
         do {
             try saveHeader(trip)
-            try execute("DELETE FROM trip_samples WHERE trip_id='\(trip.id)';")
-            try execute("DELETE FROM trip_events WHERE trip_id='\(trip.id)';")
+            try deleteRows("trip_samples", tripId: trip.id)
+            try deleteRows("trip_events", tripId: trip.id)
             for (index, sample) in trip.samples.enumerated() {
                 try appendSample(sample, index: index)
             }
@@ -200,11 +217,10 @@ final class LocalTripStore {
     }
 
     func updateState(id: String, state: String, error: String? = nil) {
-        guard let trip = load(id: id) else { return }
-        var updated = trip
-        updated.syncState = state
-        updated.lastSyncError = error
-        try? saveHeader(updated)
+        guard var trip = load(id: id) else { return }
+        trip.syncState = state
+        trip.lastSyncError = error
+        try? saveHeader(trip)
     }
 
     func load(id: String) -> TripDraft? {
@@ -278,7 +294,7 @@ final class LocalTripStore {
         return values
     }
 
-    func all() -> [TripDraft] {
+    func all(userId: String? = nil) -> [TripDraft] {
         guard let database else { return [] }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, "SELECT id FROM trips ORDER BY updated_at DESC", -1, &statement, nil) == SQLITE_OK,
@@ -288,25 +304,32 @@ final class LocalTripStore {
             if let raw = sqlite3_column_text(statement, 0) { ids.append(String(cString: raw)) }
         }
         sqlite3_finalize(statement)
-        return ids.compactMap { load(id: $0) }
+        let records = ids.compactMap { load(id: $0) }
+        guard let userId else { return records }
+        return records.filter { $0.userId == userId }
     }
 
-    func pending() -> [TripDraft] {
-        all().filter { ["PENDING", "FAILED", "SERVER_PENDING", "SERVER_RETRY"].contains($0.syncState) }
+    func pending(userId: String) -> [TripDraft] {
+        guard !userId.isEmpty else { return [] }
+        return all(userId: userId).filter {
+            $0.classification == "ELIGIBLE" &&
+            ["PENDING", "FAILED", "SERVER_PENDING", "SERVER_RETRY"].contains($0.syncState)
+        }
     }
 
-    private func markInterruptedRecordings() {
+    private func markInterruptedWork() {
         guard let database else { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(
             database,
-            "UPDATE trips SET sync_state='INTERRUPTED', updated_at=? WHERE sync_state='RECORDING'",
+            "UPDATE trips SET sync_state=CASE WHEN sync_state='RECORDING' THEN 'INTERRUPTED' WHEN sync_state='SYNCING' THEN 'FAILED' ELSE sync_state END, updated_at=? WHERE sync_state IN ('RECORDING','SYNCING')",
             -1,
             &statement,
             nil
         ) == SQLITE_OK, let statement else { return }
         defer { sqlite3_finalize(statement) }
-        sqlite3_bind_int64(statement, 1, Int64(Date().timeIntervalSince1970 * 1000))
+        sqlite3_bind_int64(statement, 1, now)
         sqlite3_step(statement)
     }
 }

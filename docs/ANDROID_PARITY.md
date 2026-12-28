@@ -11,7 +11,10 @@ This document uses Android Beta 4.11 as the functional reference. It is a parity
 | GPS collection | Core Location | Implemented; device testing required |
 | Timestamped fixes | locationTimestampMs per evidence sample | Implemented |
 | Motion evidence | Core Motion deviceMotion | Implemented; calibration required |
-| Local durable queue | SQLite in Application Support | Implemented |
+| Activity classification | Core Motion Activity | Initial non-driving suppression; physical-device validation required |
+| Local durable evidence | SQLite metadata + individual sample/event rows | Implemented incrementally |
+| Interrupted recording | Retained as INTERRUPTED; never automatically uploaded | Implemented |
+| Account-isolated retry queue | Pending journeys filtered to their original account ID | Implemented |
 | Resumable telemetry | GZIP + SHA-256 + 1,000-sample chunks | Implemented against current endpoint contract; integration test required |
 | Server finalization | trips/{id}/complete | Implemented |
 | Server-owned XP / points | Read verified server trip data only | Implemented |
@@ -35,7 +38,7 @@ This document uses Android Beta 4.11 as the functional reference. It is a parity
 
 - Compare iPhone and Android on the same controlled route and mounting orientation.
 - Validate Core Motion rotation-matrix projection with known forward/lateral test inputs.
-- Check motion sampling gaps, GPS-fix gaps, time regressions, GPS jumps and battery impact.
+- Check motion sampling gaps, GPS-fix gaps, time regressions, GPS jumps, mock-location signals and battery impact.
 - Add backend platform metadata and a platform-aware telemetry ruleset/version.
 - Run labelled positive and negative journeys; verify the server rejects insufficient or untrusted evidence.
 - Keep iOS reward eligibility disabled until these gates pass.

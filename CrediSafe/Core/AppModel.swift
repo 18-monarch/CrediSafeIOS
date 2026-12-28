@@ -22,9 +22,14 @@ final class AppModel: ObservableObject {
     var verifiedPoints: Int { trips.filter { $0.status == "VALIDATED" }.reduce(0) { $0 + ($1.rewardPoints ?? 0) } }
     var verifiedTripCount: Int { trips.filter { $0.status == "VALIDATED" }.count }
 
+    private var currentUserId: String? {
+        account?.account.id ?? UserDefaults.standard.string(forKey: "credisafe_user_id")
+    }
+
     func restoreSession() async {
         defer { isRestoring = false }
-        localTrips = LocalTripStore.shared.all()
+        let savedUserId = UserDefaults.standard.string(forKey: "credisafe_user_id")
+        localTrips = savedUserId.map { LocalTripStore.shared.all(userId: $0) } ?? []
         guard let saved = KeychainStore.load("access"),
               let expiry = UserDefaults.standard.object(forKey: "credisafe_access_expiry") as? Date else {
             return
@@ -97,7 +102,7 @@ final class AppModel: ObservableObject {
             trips = values.1
             vehicles = values.2
             selectedVehicleId = vehicles.first(where: { $0.isPrimary })?.id ?? vehicles.first?.id
-            localTrips = LocalTripStore.shared.all()
+            localTrips = LocalTripStore.shared.all(userId: values.0.account.id)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -106,8 +111,12 @@ final class AppModel: ObservableObject {
 
     func startJourney() {
         errorMessage = nil
+        guard let userId = currentUserId else {
+            errorMessage = CrediSafeError.notAuthenticated.localizedDescription
+            return
+        }
         do {
-            try recorder.start()
+            try recorder.start(userId: userId)
             selectedVehicleId = selectedVehicleId ?? vehicles.first(where: { $0.isPrimary })?.id
             infoMessage = "Journey recording started. Mount your phone safely and do not interact while driving."
         } catch {
@@ -117,16 +126,21 @@ final class AppModel: ObservableObject {
 
     func finishJourney() async {
         guard let draft = recorder.stop(vehicleId: selectedVehicleId) else { return }
-        localTrips = LocalTripStore.shared.all()
+        localTrips = currentUserId.map { LocalTripStore.shared.all(userId: $0) } ?? []
+        guard draft.userId == currentUserId else {
+            errorMessage = "The active account changed during this journey. The evidence remains bound to its original account and was not uploaded."
+            return
+        }
         guard draft.syncState == "PENDING" else {
             infoMessage = draft.lastSyncError ?? "This journey was retained locally and was not sent for rewards."
             return
         }
-        infoMessage = "Journey saved locally. Server verification is pending."
         do {
             let token = try await validToken()
-            let outcomes = await SyncEngine.syncPending(token: token)
-            localTrips = LocalTripStore.shared.all()
+            guard let userId = currentUserId else { throw CrediSafeError.notAuthenticated }
+            infoMessage = "Journey saved locally. Server verification is pending."
+            let outcomes = await SyncEngine.syncPending(token: token, userId: userId)
+            localTrips = LocalTripStore.shared.all(userId: userId)
             if outcomes[draft.id] == "SYNCED" || outcomes[draft.id] == "SERVER_REJECTED" {
                 await reloadAccountData()
             } else {
@@ -140,8 +154,9 @@ final class AppModel: ObservableObject {
     func retrySync() async {
         do {
             let token = try await validToken()
-            _ = await SyncEngine.syncPending(token: token)
-            localTrips = LocalTripStore.shared.all()
+            guard let userId = currentUserId else { throw CrediSafeError.notAuthenticated }
+            _ = await SyncEngine.syncPending(token: token, userId: userId)
+            localTrips = LocalTripStore.shared.all(userId: userId)
             await reloadAccountData()
         } catch {
             errorMessage = error.localizedDescription
@@ -183,6 +198,6 @@ final class AppModel: ObservableObject {
         trips = []
         vehicles = []
         selectedVehicleId = nil
-        localTrips = LocalTripStore.shared.all()
+        localTrips = []
     }
 }

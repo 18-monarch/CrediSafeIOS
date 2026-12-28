@@ -2,6 +2,9 @@ import Foundation
 
 enum SyncEngine {
     static func upload(_ trip: TripDraft, token: String) async throws -> CompletionResponse {
+        guard trip.classification == "ELIGIBLE" else {
+            throw CrediSafeError.server("This journey did not pass the local evidence gates and will not be uploaded for rewards.")
+        }
         guard trip.samples.count >= 10 else { throw CrediSafeError.insufficientEvidence }
         let api = APIClient.shared
         let metadata = TripUploadPayload(
@@ -31,9 +34,9 @@ enum SyncEngine {
             roadContextConfidence: 0,
             roadContextSource: "NONE",
             zoneProfileJson: nil,
-            mobilityMode: "UNKNOWN",
-            mobilityConfidence: 0,
-            mobilityReason: "iOS motion profile pending device calibration",
+            mobilityMode: trip.mobilityMode,
+            mobilityConfidence: trip.mobilityConfidence,
+            mobilityReason: trip.mobilityReason,
             roadMatchRatio: 0,
             events: trip.events
         )
@@ -71,9 +74,9 @@ enum SyncEngine {
     }
 
     @MainActor
-    static func syncPending(token: String) async -> [String: String] {
+    static func syncPending(token: String, userId: String) async -> [String: String] {
         var outcomes: [String: String] = [:]
-        for trip in LocalTripStore.shared.pending() {
+        for trip in LocalTripStore.shared.pending(userId: userId) {
             do {
                 LocalTripStore.shared.updateState(id: trip.id, state: "SYNCING")
                 let result = try await upload(trip, token: token)
