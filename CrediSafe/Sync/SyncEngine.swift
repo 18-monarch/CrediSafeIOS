@@ -110,9 +110,16 @@ enum SyncEngine {
     }
 
     @MainActor
-    static func syncPending(token: String, userId: String) async -> [String: String] {
+    static func syncPending(
+        token: String,
+        userId: String,
+        includeServerPending: Bool = false
+    ) async -> [String: String] {
         var outcomes: [String: String] = [:]
-        for trip in LocalTripStore.shared.pending(userId: userId) {
+        for trip in LocalTripStore.shared.pending(
+            userId: userId,
+            includeServerPending: includeServerPending
+        ) {
             do {
                 LocalTripStore.shared.updateState(id: trip.id, state: "SYNCING")
                 let result = try await upload(trip, token: token)
