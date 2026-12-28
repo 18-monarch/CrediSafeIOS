@@ -16,7 +16,9 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: macos-26
+    # Use the Intel macOS 26 pool to avoid the currently stalled arm64
+    # runner acquisition queue. Xcode Simulator builds/tests are supported.
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -47,7 +49,7 @@ jobs:
 
       - name: Run unit tests
         run: |
-          UDID="$(xcrun simctl list devices available | sed -nE 's/.*iPhone.*\(([A-F0-9-]{36})\).*/\1/p' | head -n 1)"
+          UDID="$(xcrun simctl list devices available | sed -nE 's/.*iPhone.*\\(([A-F0-9-]{36})\\).*/\\1/p' | head -n 1)"
           test -n "$UDID"
           xcodebuild test \
             -project CrediSafe.xcodeproj \
