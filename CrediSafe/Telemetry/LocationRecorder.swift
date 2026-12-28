@@ -109,6 +109,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         let decision = TripEligibilityPolicy.assess(
             distanceM: distanceM,
             durationMs: duration,
+            averageSpeedKmh: averageSpeed,
             gpsQuality: gpsQuality,
             sensorQuality: sensorQuality,
             telemetryQuality: telemetryQuality,
@@ -281,7 +282,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         @unknown default: confidence = 0
         }
         let mode: String
-        if activity.automotive { mode = "DRIVING" }
+        if activity.automotive { mode = "ROAD_VEHICLE" }
         else if activity.walking { mode = "WALKING" }
         else if activity.running { mode = "RUNNING" }
         else if activity.cycling { mode = "BICYCLE" }

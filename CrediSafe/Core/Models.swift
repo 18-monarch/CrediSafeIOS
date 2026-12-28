@@ -193,8 +193,8 @@ struct TripDraft: Codable, Identifiable {
     var events: [TripEvent]
     var syncState: String
     var lastSyncError: String?
-    var mobilityMode: String = "UNKNOWN"
-    var mobilityConfidence: Int = 0
+    var mobilityMode: String? = "UNKNOWN"
+    var mobilityConfidence: Int? = 0
     var mobilityReason: String? = nil
 }
 
@@ -259,7 +259,7 @@ struct CompletionResponse: Decodable {
     let authoritativeXp: Int?
     let authoritativePoints: Int?
     let authoritativeSafetyScore: Int?
-    let authoritativeDistanceM: Int64?
+    let authoritativeDistanceM: Double?
     let authoritativeDurationMs: Int64?
     let eligible: Bool?
     let eligibilityReason: String?

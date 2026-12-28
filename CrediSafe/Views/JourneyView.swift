@@ -19,7 +19,7 @@ struct JourneyView: View {
                             .font(.title.bold())
                         Text(model.recorder.statusMessage).font(.footnote).foregroundStyle(.secondary)
                     }
-                    Map(coordinateRegion: $region, interactionModes: [.pan, .zoom], showsUserLocation: true)
+                    Map(coordinateRegion: $region, interactionModes: [.pan, .zoom], showsUserLocation: model.recorder.isRecording)
                         .frame(height: 230)
                         .clipShape(RoundedRectangle(cornerRadius: 20))
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {

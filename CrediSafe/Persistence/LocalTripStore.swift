@@ -313,7 +313,7 @@ final class LocalTripStore {
         guard !userId.isEmpty else { return [] }
         return all(userId: userId).filter {
             $0.classification == "ELIGIBLE" &&
-            ["PENDING", "FAILED", "SERVER_PENDING", "SERVER_RETRY"].contains($0.syncState)
+            ["PENDING", "FAILED", "SERVER_RETRY"].contains($0.syncState)
         }
     }
 

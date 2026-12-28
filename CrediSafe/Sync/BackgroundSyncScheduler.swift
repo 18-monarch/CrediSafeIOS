@@ -59,7 +59,7 @@ final class BackgroundSyncScheduler {
                     userId: response.userId
                 )
                 success = outcomes.values.allSatisfy {
-                    $0 == "SYNCED" || $0 == "SERVER_REJECTED"
+                    $0 == "SYNCED" || $0 == "SERVER_REJECTED" || $0 == "SERVER_PENDING"
                 }
             } catch {
                 success = false

@@ -88,14 +88,33 @@ final class AppModel: ObservableObject {
         accessExpiry = expiry
     }
 
+    private func loadAllTrips(token: String) async throws -> [ServerTrip] {
+        var allTrips: [ServerTrip] = []
+        let pageSize = 100
+        let maximumRows = 20_000
+        var offset = 0
+
+        while allTrips.count < maximumRows {
+            let page: [ServerTrip] = try await APIClient.shared.get(
+                "trips",
+                token: token,
+                query: [
+                    URLQueryItem(name: "limit", value: String(pageSize)),
+                    URLQueryItem(name: "offset", value: String(offset))
+                ]
+            )
+            allTrips.append(contentsOf: page)
+            if page.count < pageSize { break }
+            offset += page.count
+        }
+        return allTrips
+    }
+
     func reloadAccountData() async {
         do {
             let token = try await validToken()
             async let accountRequest: AccountResponse = APIClient.shared.get("account/me", token: token)
-            async let tripRequest: [ServerTrip] = APIClient.shared.get(
-                "trips", token: token,
-                query: [URLQueryItem(name: "limit", value: "100"), URLQueryItem(name: "offset", value: "0")]
-            )
+            async let tripRequest = loadAllTrips(token: token)
             async let vehicleRequest: [Vehicle] = APIClient.shared.get("vehicles", token: token)
             let values = try await (accountRequest, tripRequest, vehicleRequest)
             account = values.0
@@ -108,7 +127,6 @@ final class AppModel: ObservableObject {
             errorMessage = error.localizedDescription
         }
     }
-
     func startJourney() {
         errorMessage = nil
         guard let userId = currentUserId else {
@@ -143,6 +161,8 @@ final class AppModel: ObservableObject {
             localTrips = LocalTripStore.shared.all(userId: userId)
             if outcomes[draft.id] == "SYNCED" || outcomes[draft.id] == "SERVER_REJECTED" {
                 await reloadAccountData()
+            } else if outcomes[draft.id] == "SERVER_PENDING" {
+                infoMessage = "Evidence uploaded. iOS Beta 1 is awaiting platform-aware server verification; no XP or rewards are issued yet."
             } else {
                 infoMessage = "Journey is safely stored on this iPhone and will be retried."
             }

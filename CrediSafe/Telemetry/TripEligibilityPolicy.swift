@@ -12,6 +12,7 @@ enum TripEligibilityPolicy {
     static func assess(
         distanceM: Double,
         durationMs: Int64,
+        averageSpeedKmh: Double,
         gpsQuality: Double,
         sensorQuality: Double,
         telemetryQuality: Double,
@@ -21,11 +22,18 @@ enum TripEligibilityPolicy {
         mobilityConfidence: Int
     ) -> TripEligibilityDecision {
         let mode = mobilityMode.uppercased()
-        if ["WALKING", "RUNNING", "BICYCLE", "STILL"].contains(mode), mobilityConfidence >= 75 {
+        if ["WALKING", "RUNNING", "BICYCLE"].contains(mode), mobilityConfidence >= 75 {
             return TripEligibilityDecision(
                 classification: "INVALID",
                 syncState: "NOT_ELIGIBLE",
                 reason: "Not sent for rewards: device activity was classified as \(mode.lowercased()) with high confidence."
+            )
+        }
+        if mode == "STILL", mobilityConfidence >= 85, averageSpeedKmh < 3.0 {
+            return TripEligibilityDecision(
+                classification: "INVALID",
+                syncState: "NOT_ELIGIBLE",
+                reason: "Not sent for rewards: the device remained still for most of the recording."
             )
         }
         if mode == "POSSIBLE_RAIL_TRANSIT", mobilityConfidence >= 70 {

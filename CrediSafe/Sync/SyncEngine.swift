@@ -1,11 +1,18 @@
 import Foundation
 
 enum SyncEngine {
+    // Safety gate for iOS Beta 1. The production backend currently has no
+    // platform-aware iOS evidence ruleset. We may upload evidence for integration
+    // testing, but must not call the trip-completion endpoint (which can issue
+    // XP/points) until server-side iOS validation is deployed and calibrated.
+    static let iosRewardFinalizationEnabled = false
+
     static func upload(_ trip: TripDraft, token: String) async throws -> CompletionResponse {
         guard trip.classification == "ELIGIBLE" else {
             throw CrediSafeError.server("This journey did not pass the local evidence gates and will not be uploaded for rewards.")
         }
         guard trip.samples.count >= 10 else { throw CrediSafeError.insufficientEvidence }
+
         let api = APIClient.shared
         let metadata = TripUploadPayload(
             tripId: trip.id,
@@ -34,8 +41,8 @@ enum SyncEngine {
             roadContextConfidence: 0,
             roadContextSource: "NONE",
             zoneProfileJson: nil,
-            mobilityMode: trip.mobilityMode,
-            mobilityConfidence: trip.mobilityConfidence,
+            mobilityMode: trip.mobilityMode ?? "UNKNOWN",
+            mobilityConfidence: trip.mobilityConfidence ?? 0,
             mobilityReason: trip.mobilityReason,
             roadMatchRatio: 0,
             events: trip.events
@@ -43,12 +50,19 @@ enum SyncEngine {
         let _: EmptyResponse = try await api.post("trips", body: metadata, token: token)
 
         if !trip.events.isEmpty {
-            let _: EmptyResponse = try await api.post("trips/\(trip.id)/events", body: trip.events, token: token)
+            let _: EmptyResponse = try await api.post(
+                "trips/\(trip.id)/events",
+                body: trip.events,
+                token: token
+            )
         }
 
+        // Preserve Beta 4.11's chunk size, stable trip ID, ordered chunk indexes,
+        // raw-JSON checksum, and server-idempotent retry contract.
         let chunks = stride(from: 0, to: trip.samples.count, by: 1_000).map {
             Array(trip.samples[$0..<min($0 + 1_000, trip.samples.count)])
         }
+
         for (index, chunk) in chunks.enumerated() {
             let raw = try TelemetryEncoder.jsonData(chunk)
             let zipped = try TelemetryEncoder.gzip(raw)
@@ -64,12 +78,34 @@ enum SyncEngine {
                 data: zipped.base64EncodedString()
             )
             let acknowledgement: TelemetryChunkAcknowledgement = try await api.post(
-                "trips/\(trip.id)/telemetry/chunks", body: payload, token: token
+                "trips/\(trip.id)/telemetry/chunks",
+                body: payload,
+                token: token
             )
             guard acknowledgement.success else {
-                throw CrediSafeError.server(acknowledgement.message ?? "Telemetry chunk \(index + 1) was not accepted.")
+                throw CrediSafeError.server(
+                    acknowledgement.message ?? "Telemetry chunk \(index + 1) was not accepted."
+                )
             }
         }
+
+        guard iosRewardFinalizationEnabled else {
+            return CompletionResponse(
+                success: true,
+                status: "SERVER_PENDING",
+                tripId: trip.id,
+                authoritativeXp: nil,
+                authoritativePoints: nil,
+                authoritativeSafetyScore: nil,
+                authoritativeDistanceM: nil,
+                authoritativeDurationMs: nil,
+                eligible: nil,
+                eligibilityReason: "iOS Beta 1 evidence was uploaded for integration QA. Server verification and rewards remain disabled until iOS telemetry is calibrated and a platform-aware server policy is deployed.",
+                totalXp: nil,
+                currentLevel: nil
+            )
+        }
+
         return try await api.postEmpty("trips/\(trip.id)/complete", token: token)
     }
 
@@ -80,11 +116,26 @@ enum SyncEngine {
             do {
                 LocalTripStore.shared.updateState(id: trip.id, state: "SYNCING")
                 let result = try await upload(trip, token: token)
-                let state = result.eligible == true ? "SYNCED" : "SERVER_REJECTED"
-                LocalTripStore.shared.updateState(id: trip.id, state: state, error: result.eligibilityReason)
+                let state: String
+                if result.eligible == true {
+                    state = "SYNCED"
+                } else if result.status == "SERVER_PENDING" {
+                    state = "SERVER_PENDING"
+                } else {
+                    state = "SERVER_REJECTED"
+                }
+                LocalTripStore.shared.updateState(
+                    id: trip.id,
+                    state: state,
+                    error: result.eligibilityReason
+                )
                 outcomes[trip.id] = state
             } catch {
-                LocalTripStore.shared.updateState(id: trip.id, state: "FAILED", error: error.localizedDescription)
+                LocalTripStore.shared.updateState(
+                    id: trip.id,
+                    state: "FAILED",
+                    error: error.localizedDescription
+                )
                 outcomes[trip.id] = error.localizedDescription
             }
         }
