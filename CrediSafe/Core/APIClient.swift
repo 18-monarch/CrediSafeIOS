@@ -13,7 +13,8 @@ final class APIClient {
         self.encoder = JSONEncoder()
         self.encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         self.decoder = JSONDecoder()
-        self.decoder.keyDecodingStrategy = .convertFromSnakeCase
+        // The trip-list endpoint uses snake_case and ServerTrip declares explicit
+        // CodingKeys. Other API responses use camelCase. Do not double-convert keys.
     }
 
     func get<T: Decodable>(_ path: String, token: String, query: [URLQueryItem] = []) async throws -> T {

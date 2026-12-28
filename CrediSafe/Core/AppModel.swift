@@ -24,9 +24,9 @@ final class AppModel: ObservableObject {
 
     func restoreSession() async {
         defer { isRestoring = false }
+        localTrips = LocalTripStore.shared.all()
         guard let saved = KeychainStore.load("access"),
               let expiry = UserDefaults.standard.object(forKey: "credisafe_access_expiry") as? Date else {
-            localTrips = LocalTripStore.shared.all()
             return
         }
         accessToken = saved
@@ -117,10 +117,13 @@ final class AppModel: ObservableObject {
 
     func finishJourney() async {
         guard let draft = recorder.stop(vehicleId: selectedVehicleId) else { return }
+        localTrips = LocalTripStore.shared.all()
+        guard draft.syncState == "PENDING" else {
+            infoMessage = draft.lastSyncError ?? "This journey was retained locally and was not sent for rewards."
+            return
+        }
+        infoMessage = "Journey saved locally. Server verification is pending."
         do {
-            try LocalTripStore.shared.save(draft)
-            localTrips = LocalTripStore.shared.all()
-            infoMessage = "Journey saved locally. Server verification is pending."
             let token = try await validToken()
             let outcomes = await SyncEngine.syncPending(token: token)
             localTrips = LocalTripStore.shared.all()

@@ -4,14 +4,22 @@ import SQLite3
 @MainActor
 final class LocalTripStore {
     static let shared = LocalTripStore()
+
     private var database: OpaquePointer?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    private init() { openDatabase() }
+    private init() {
+        openDatabase()
+        markInterruptedRecordings()
+    }
 
     deinit {
         if let database { sqlite3_close(database) }
+    }
+
+    private var transient: sqlite3_destructor_type {
+        unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     }
 
     private func openDatabase() {
@@ -22,11 +30,12 @@ final class LocalTripStore {
                 appropriateFor: nil,
                 create: true
             )
-            let path = directory.appendingPathComponent("credisafe-trips.sqlite").path
-            guard sqlite3_open(path, &database) == SQLITE_OK else {
+            let url = directory.appendingPathComponent("credisafe-trips.sqlite")
+            guard sqlite3_open(url.path, &database) == SQLITE_OK else {
                 throw CrediSafeError.storage("Could not open SQLite database.")
             }
-            sqlite3_exec(database, """
+            try execute("PRAGMA foreign_keys = ON;")
+            try execute("""
                 CREATE TABLE IF NOT EXISTS trips (
                     id TEXT PRIMARY KEY NOT NULL,
                     payload TEXT NOT NULL,
@@ -34,85 +43,270 @@ final class LocalTripStore {
                     updated_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_trips_sync_state ON trips(sync_state);
-                """, nil, nil, nil)
+                CREATE TABLE IF NOT EXISTS trip_samples (
+                    trip_id TEXT NOT NULL,
+                    sample_index INTEGER NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (trip_id, sample_index),
+                    FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS trip_events (
+                    trip_id TEXT NOT NULL,
+                    event_index INTEGER NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (trip_id, event_index),
+                    FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
+                );
+                """)
             try FileManager.default.setAttributes(
                 [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                ofItemAtPath: path
+                ofItemAtPath: url.path
             )
         } catch {
             database = nil
         }
     }
 
-    func save(_ trip: TripDraft) throws {
+    private func execute(_ sql: String) throws {
         guard let database else { throw CrediSafeError.storage("Database is unavailable.") }
-        let data = try encoder.encode(trip)
-        guard let json = String(data: data, encoding: .utf8) else {
-            throw CrediSafeError.storage("Could not encode journey.")
+        var errorPointer: UnsafeMutablePointer<CChar>?
+        let result = sqlite3_exec(database, sql, nil, nil, &errorPointer)
+        guard result == SQLITE_OK else {
+            let message = errorPointer.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(database))
+            sqlite3_free(errorPointer)
+            throw CrediSafeError.storage(message)
         }
+    }
+
+    private func bind(_ value: String, to statement: OpaquePointer, at index: Int32) {
+        sqlite3_bind_text(statement, index, value, -1, transient)
+    }
+
+    private func encodedHeader(_ trip: TripDraft) throws -> String {
+        var header = trip
+        header.samples = []
+        header.events = []
+        let data = try encoder.encode(header)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw CrediSafeError.storage("Could not encode journey metadata.")
+        }
+        return text
+    }
+
+    private func saveHeader(_ trip: TripDraft) throws {
+        guard let database else { throw CrediSafeError.storage("Database is unavailable.") }
+        let payload = try encodedHeader(trip)
         var statement: OpaquePointer?
-        let sql = "INSERT INTO trips(id,payload,sync_state,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,sync_state=excluded.sync_state,updated_at=excluded.updated_at"
+        let sql = """
+            INSERT INTO trips(id,payload,sync_state,updated_at) VALUES(?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+              payload=excluded.payload,
+              sync_state=excluded.sync_state,
+              updated_at=excluded.updated_at
+            """
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
               let statement else {
-            throw CrediSafeError.storage("Could not prepare journey write.")
+            throw CrediSafeError.storage("Could not prepare journey metadata write.")
         }
         defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(statement, 1, trip.id, -1, transient)
-        sqlite3_bind_text(statement, 2, json, -1, transient)
-        sqlite3_bind_text(statement, 3, trip.syncState, -1, transient)
+        bind(trip.id, to: statement, at: 1)
+        bind(payload, to: statement, at: 2)
+        bind(trip.syncState, to: statement, at: 3)
         sqlite3_bind_int64(statement, 4, Int64(Date().timeIntervalSince1970 * 1000))
         guard sqlite3_step(statement) == SQLITE_DONE else {
             throw CrediSafeError.storage(String(cString: sqlite3_errmsg(database)))
         }
     }
 
-    func updateState(id: String, state: String, error: String? = nil) {
-        guard let database, var trip = load(id: id) else { return }
-        trip.syncState = state
-        trip.lastSyncError = error
-        try? save(trip)
+    func beginRecording(_ trip: TripDraft) throws {
+        var recording = trip
+        recording.syncState = "RECORDING"
+        try saveHeader(recording)
+    }
+
+    func checkpoint(_ trip: TripDraft) throws {
+        var recording = trip
+        recording.syncState = "RECORDING"
+        try saveHeader(recording)
+    }
+
+    func appendSample(_ sample: TelemetrySample, index: Int) throws {
+        guard let database else { throw CrediSafeError.storage("Database is unavailable.") }
+        let data = try encoder.encode(sample)
+        guard let payload = String(data: data, encoding: .utf8) else {
+            throw CrediSafeError.storage("Could not encode telemetry sample.")
+        }
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, "UPDATE trips SET sync_state=?, updated_at=? WHERE id=?", -1, &statement, nil) == SQLITE_OK,
-              let statement else { return }
+        guard sqlite3_prepare_v2(
+            database,
+            "INSERT OR REPLACE INTO trip_samples(trip_id,sample_index,payload) VALUES(?,?,?)",
+            -1,
+            &statement,
+            nil
+        ) == SQLITE_OK, let statement else {
+            throw CrediSafeError.storage("Could not prepare telemetry write.")
+        }
         defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(statement, 1, state, -1, transient)
-        sqlite3_bind_int64(statement, 2, Int64(Date().timeIntervalSince1970 * 1000))
-        sqlite3_bind_text(statement, 3, id, -1, transient)
-        sqlite3_step(statement)
+        bind(sample.tripId, to: statement, at: 1)
+        sqlite3_bind_int64(statement, 2, Int64(index))
+        bind(payload, to: statement, at: 3)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw CrediSafeError.storage(String(cString: sqlite3_errmsg(database)))
+        }
+    }
+
+    func appendEvent(_ event: TripEvent, tripId: String, index: Int) throws {
+        guard let database else { throw CrediSafeError.storage("Database is unavailable.") }
+        let data = try encoder.encode(event)
+        guard let payload = String(data: data, encoding: .utf8) else {
+            throw CrediSafeError.storage("Could not encode driving event.")
+        }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            database,
+            "INSERT OR REPLACE INTO trip_events(trip_id,event_index,payload) VALUES(?,?,?)",
+            -1,
+            &statement,
+            nil
+        ) == SQLITE_OK, let statement else {
+            throw CrediSafeError.storage("Could not prepare event write.")
+        }
+        defer { sqlite3_finalize(statement) }
+        bind(tripId, to: statement, at: 1)
+        sqlite3_bind_int64(statement, 2, Int64(index))
+        bind(payload, to: statement, at: 3)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw CrediSafeError.storage(String(cString: sqlite3_errmsg(database)))
+        }
+    }
+
+    func save(_ trip: TripDraft) throws {
+        try execute("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            try saveHeader(trip)
+            try execute("DELETE FROM trip_samples WHERE trip_id='\(trip.id)';")
+            try execute("DELETE FROM trip_events WHERE trip_id='\(trip.id)';")
+            for (index, sample) in trip.samples.enumerated() {
+                try appendSample(sample, index: index)
+            }
+            for (index, event) in trip.events.enumerated() {
+                try appendEvent(event, tripId: trip.id, index: index)
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
+    func updateState(id: String, state: String, error: String? = nil) {
+        guard let trip = load(id: id) else { return }
+        var updated = trip
+        updated.syncState = state
+        updated.lastSyncError = error
+        try? saveHeader(updated)
     }
 
     func load(id: String) -> TripDraft? {
         guard let database else { return nil }
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, "SELECT payload FROM trips WHERE id=?", -1, &statement, nil) == SQLITE_OK,
-              let statement else { return nil }
+        guard sqlite3_prepare_v2(
+            database,
+            "SELECT payload,sync_state FROM trips WHERE id=?",
+            -1,
+            &statement,
+            nil
+        ) == SQLITE_OK, let statement else { return nil }
         defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(statement, 1, id, -1, transient)
+        bind(id, to: statement, at: 1)
         guard sqlite3_step(statement) == SQLITE_ROW,
-              let raw = sqlite3_column_text(statement, 0) else { return nil }
-        return try? decoder.decode(TripDraft.self, from: Data(String(cString: raw).utf8))
+              let raw = sqlite3_column_text(statement, 0),
+              let stateRaw = sqlite3_column_text(statement, 1) else { return nil }
+
+        guard var trip = try? decoder.decode(TripDraft.self, from: Data(String(cString: raw).utf8)) else {
+            return nil
+        }
+        trip.syncState = String(cString: stateRaw)
+        trip.samples = loadSamples(tripId: id)
+        trip.events = loadEvents(tripId: id)
+        return trip
+    }
+
+    private func loadSamples(tripId: String) -> [TelemetrySample] {
+        guard let database else { return [] }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            database,
+            "SELECT payload FROM trip_samples WHERE trip_id=? ORDER BY sample_index",
+            -1,
+            &statement,
+            nil
+        ) == SQLITE_OK, let statement else { return [] }
+        defer { sqlite3_finalize(statement) }
+        bind(tripId, to: statement, at: 1)
+        var values: [TelemetrySample] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let raw = sqlite3_column_text(statement, 0),
+                  let value = try? decoder.decode(TelemetrySample.self, from: Data(String(cString: raw).utf8)) else {
+                continue
+            }
+            values.append(value)
+        }
+        return values
+    }
+
+    private func loadEvents(tripId: String) -> [TripEvent] {
+        guard let database else { return [] }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            database,
+            "SELECT payload FROM trip_events WHERE trip_id=? ORDER BY event_index",
+            -1,
+            &statement,
+            nil
+        ) == SQLITE_OK, let statement else { return [] }
+        defer { sqlite3_finalize(statement) }
+        bind(tripId, to: statement, at: 1)
+        var values: [TripEvent] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let raw = sqlite3_column_text(statement, 0),
+                  let value = try? decoder.decode(TripEvent.self, from: Data(String(cString: raw).utf8)) else {
+                continue
+            }
+            values.append(value)
+        }
+        return values
     }
 
     func all() -> [TripDraft] {
         guard let database else { return [] }
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, "SELECT payload FROM trips ORDER BY updated_at DESC", -1, &statement, nil) == SQLITE_OK,
+        guard sqlite3_prepare_v2(database, "SELECT id FROM trips ORDER BY updated_at DESC", -1, &statement, nil) == SQLITE_OK,
               let statement else { return [] }
-        defer { sqlite3_finalize(statement) }
-        var values: [TripDraft] = []
+        var ids: [String] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            guard let raw = sqlite3_column_text(statement, 0) else { continue }
-            if let value = try? decoder.decode(TripDraft.self, from: Data(String(cString: raw).utf8)) {
-                values.append(value)
-            }
+            if let raw = sqlite3_column_text(statement, 0) { ids.append(String(cString: raw)) }
         }
-        return values
+        sqlite3_finalize(statement)
+        return ids.compactMap { load(id: $0) }
     }
 
     func pending() -> [TripDraft] {
-        all().filter { ["PENDING", "FAILED", "SERVER_PENDING"].contains($0.syncState) }
+        all().filter { ["PENDING", "FAILED", "SERVER_PENDING", "SERVER_RETRY"].contains($0.syncState) }
+    }
+
+    private func markInterruptedRecordings() {
+        guard let database else { return }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            database,
+            "UPDATE trips SET sync_state='INTERRUPTED', updated_at=? WHERE sync_state='RECORDING'",
+            -1,
+            &statement,
+            nil
+        ) == SQLITE_OK, let statement else { return }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, Int64(Date().timeIntervalSince1970 * 1000))
+        sqlite3_step(statement)
     }
 }

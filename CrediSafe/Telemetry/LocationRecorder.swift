@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CoreLocation
 import CoreMotion
 
@@ -24,6 +25,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
     private var gpsQualityTotal = 0.0
     private var gpsQualityCount = 0
     private var lastPersistedMotionAt: Int64 = 0
+    private var lastHeaderCheckpointAt: Int64 = 0
     private var trueNorthAvailable = false
     private let detector = MotionEventDetector()
 
@@ -50,8 +52,10 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             throw CrediSafeError.server("Enable Location Services in iPhone Settings.")
         }
 
-        activeId = UUID().uuidString.lowercased()
-        startedAt = Date()
+        let id = UUID().uuidString.lowercased()
+        let start = Date()
+        activeId = id
+        startedAt = start
         previousLocation = nil
         currentLocation = nil
         samples = []
@@ -66,6 +70,11 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         sampleCount = 0
         elapsedSeconds = 0
         lastPersistedMotionAt = 0
+        lastHeaderCheckpointAt = Int64(start.timeIntervalSince1970 * 1000)
+
+        let initial = makeDraft(endedAt: nil, classification: "RECORDING", state: "RECORDING")
+        try LocalTripStore.shared.beginRecording(initial)
+
         isRecording = true
         statusMessage = "Recording · location indicator active"
         startMotion()
@@ -78,34 +87,53 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         motionManager.stopDeviceMotionUpdates()
         let end = Date()
         isRecording = false
-        statusMessage = "Journey saved on this iPhone · awaiting server verification"
 
         let duration = max(0, Int64(end.timeIntervalSince(start) * 1000))
         let gpsQuality = gpsQualityCount > 0 ? gpsQualityTotal / Double(gpsQualityCount) : 0
         let motionCoverage = samples.filter { $0.longAcc != nil && $0.latAcc != nil }.count
         let sensorQuality = samples.isEmpty ? 0 : Double(motionCoverage) / Double(samples.count)
         let telemetryQuality = 0.6 * gpsQuality + 0.4 * sensorQuality
-        let avgSpeed = duration > 0 ? distanceM * 3_600_000 / Double(duration) : 0
+        let averageSpeed = duration > 0 ? distanceM * 3_600 / Double(duration) : 0
+        let decision = TripEligibilityPolicy.assess(
+            distanceM: distanceM,
+            durationMs: duration,
+            gpsQuality: gpsQuality,
+            sensorQuality: sensorQuality,
+            telemetryQuality: telemetryQuality,
+            sampleCount: samples.count,
+            integrityFlags: integrityFlags
+        )
 
-        let draft = TripDraft(
+        var draft = TripDraft(
             id: id,
             startedAt: Int64(start.timeIntervalSince1970 * 1000),
             endedAt: Int64(end.timeIntervalSince1970 * 1000),
             distanceM: distanceM,
             durationMs: duration,
-            avgSpeedKmh: avgSpeed,
+            avgSpeedKmh: averageSpeed,
             maxSpeedKmh: maxSpeedKmh,
             gpsQuality: gpsQuality,
             sensorQuality: sensorQuality,
             telemetryQuality: telemetryQuality,
             vehicleId: vehicleId,
-            classification: "ELIGIBLE",
+            classification: decision.classification,
             integrityFlags: integrityFlags,
             samples: samples,
             events: events,
-            syncState: "PENDING",
-            lastSyncError: nil
+            syncState: decision.syncState,
+            lastSyncError: decision.reason
         )
+        do {
+            try LocalTripStore.shared.save(draft)
+            statusMessage = decision.syncState == "PENDING"
+                ? "Journey saved on this iPhone · awaiting server verification"
+                : "Journey retained on this iPhone · not sent for rewards"
+        } catch {
+            draft.syncState = "INTERRUPTED"
+            draft.lastSyncError = "Final local save failed: \(error.localizedDescription)"
+            statusMessage = "Local evidence save failed. This journey is not eligible for upload."
+        }
+
         activeId = nil
         startedAt = nil
         previousLocation = nil
@@ -121,9 +149,66 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         startedAt = nil
         previousLocation = nil
         currentLocation = nil
-        samples.removeAll()
-        events.removeAll()
-        statusMessage = "Recording cancelled"
+        // Keep the local recording as interrupted rather than deleting evidence.
+        statusMessage = "Recording stopped · partial evidence retained locally"
+    }
+
+    private func makeDraft(
+        endedAt: Int64?,
+        classification: String,
+        state: String
+    ) -> TripDraft {
+        let start = startedAt ?? Date()
+        let duration = max(0, Int64((Date().timeIntervalSince(start)) * 1000))
+        let gpsQuality = gpsQualityCount > 0 ? gpsQualityTotal / Double(gpsQualityCount) : 0
+        let motionCoverage = samples.filter { $0.longAcc != nil && $0.latAcc != nil }.count
+        let sensorQuality = samples.isEmpty ? 0 : Double(motionCoverage) / Double(samples.count)
+        let telemetryQuality = 0.6 * gpsQuality + 0.4 * sensorQuality
+        let averageSpeed = duration > 0 ? distanceM * 3_600 / Double(duration) : 0
+        return TripDraft(
+            id: activeId ?? UUID().uuidString.lowercased(),
+            startedAt: Int64(start.timeIntervalSince1970 * 1000),
+            endedAt: endedAt,
+            distanceM: distanceM,
+            durationMs: duration,
+            avgSpeedKmh: averageSpeed,
+            maxSpeedKmh: maxSpeedKmh,
+            gpsQuality: gpsQuality,
+            sensorQuality: sensorQuality,
+            telemetryQuality: telemetryQuality,
+            vehicleId: nil,
+            classification: classification,
+            integrityFlags: integrityFlags,
+            samples: samples,
+            events: events,
+            syncState: state,
+            lastSyncError: nil
+        )
+    }
+
+    private func failClosedForStorage(_ error: Error) {
+        locationManager.stopUpdatingLocation()
+        motionManager.stopDeviceMotionUpdates()
+        isRecording = false
+        statusMessage = "Local evidence storage failed. Recording stopped; this journey will not be uploaded."
+        activeId = nil
+        startedAt = nil
+    }
+
+    private func persistSample(_ sample: TelemetrySample) {
+        do {
+            try LocalTripStore.shared.appendSample(sample, index: samples.count - 1)
+            let now = sample.timestampMs
+            if now - lastHeaderCheckpointAt >= 1_000 {
+                lastHeaderCheckpointAt = now
+                try LocalTripStore.shared.checkpoint(
+                    makeDraft(endedAt: nil, classification: "RECORDING", state: "RECORDING")
+                )
+            }
+        } catch {
+            integrityFlags.append("local_storage_failure")
+            failClosedForStorage(error)
+        }
     }
 
     private func startMotion() {
@@ -148,7 +233,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         guard isRecording, let id = activeId else { return }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let location = currentLocation
-        let isFreshFix = location.map { Date().timeIntervalSince($0.timestamp) <= 5 } ?? false
+        let isFreshFix = location.map { abs(Date().timeIntervalSince($0.timestamp)) <= 5 } ?? false
         let speed = location.map { max(0, $0.speed * 3.6) } ?? 0
         let user = motion.userAcceleration
         let rate = motion.rotationRate
@@ -172,8 +257,8 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             vertical = up
         }
 
-        let reliable = longitudinal != nil && lateral != nil &&
-            location?.horizontalAccuracy ?? 999 <= 30 && isFreshFix
+        let locationAccuracy = location?.horizontalAccuracy ?? 999
+        let reliable = longitudinal != nil && lateral != nil && locationAccuracy <= 30 && isFreshFix
         if let longitudinal, let lateral {
             let detections = detector.observe(
                 timestampMs: now,
@@ -190,7 +275,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
                 case .acceleration: kind = "HARSH_ACCELERATION"; severity = "MEDIUM"
                 case .cornering: kind = "AGGRESSIVE_CORNERING"; severity = "HIGH"
                 }
-                events.append(TripEvent(
+                let event = TripEvent(
                     timestampMs: now,
                     type: kind,
                     severity: severity,
@@ -199,7 +284,15 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
                     longitudinalAccel: longitudinal,
                     lateralAccel: lateral,
                     detail: "iOS Motion Rules v2 pilot; calibration required."
-                ))
+                )
+                events.append(event)
+                do {
+                    try LocalTripStore.shared.appendEvent(event, tripId: id, index: events.count - 1)
+                } catch {
+                    integrityFlags.append("local_storage_failure")
+                    failClosedForStorage(error)
+                    return
+                }
             }
         } else {
             detector.resetCandidates()
@@ -228,6 +321,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         samples.append(sample)
         sampleCount = samples.count
         elapsedSeconds = Date().timeIntervalSince(startedAt ?? Date())
+        persistSample(sample)
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -247,8 +341,8 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         guard isRecording else { return }
         for location in locations {
             guard location.horizontalAccuracy >= 0,
-                  location.horizontalAccuracy <= 100,
-                  location.timestamp.timeIntervalSinceNow < 5 else { continue }
+                  location.horizontalAccuracy <= 70,
+                  abs(location.timestamp.timeIntervalSinceNow) <= 5 else { continue }
 
             if let previous = previousLocation {
                 let dt = location.timestamp.timeIntervalSince(previous.timestamp)
@@ -289,7 +383,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
     private func appendGPSOnlySample(_ location: CLLocation) {
         guard let id = activeId else { return }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        samples.append(TelemetrySample(
+        let sample = TelemetrySample(
             tripId: id,
             timestampMs: max(now, (samples.last?.timestampMs ?? 0) + 1),
             locationTimestampMs: Int64(location.timestamp.timeIntervalSince1970 * 1000),
@@ -301,8 +395,10 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             ax: nil, ay: nil, az: nil, gx: nil, gy: nil, gz: nil,
             lax: nil, lay: nil, laz: nil, rx: nil, ry: nil, rz: nil, rw: nil,
             longAcc: nil, latAcc: nil, verticalAcc: nil, jerkLong: nil, jerkLat: nil
-        ))
+        )
+        samples.append(sample)
         sampleCount = samples.count
+        persistSample(sample)
     }
 }
 
@@ -350,8 +446,13 @@ private final class MotionEventDetector {
     }
 
     private func detect(
-        _ key: String, magnitude: Double, threshold: Double, valid: Bool,
-        kind: Kind, now: Int64, into results: inout [Detection]
+        _ key: String,
+        magnitude: Double,
+        threshold: Double,
+        valid: Bool,
+        kind: Kind,
+        now: Int64,
+        into results: inout [Detection]
     ) {
         if !valid || magnitude < threshold * 0.7 {
             candidates.removeValue(forKey: key)
