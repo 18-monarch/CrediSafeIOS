@@ -11,13 +11,25 @@ enum KeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
+
+        // Update an existing credential in place. Deleting before adding creates
+        // a failure window where a transient Keychain error destroys the only
+        // refresh token that can keep the server session alive.
+        let updateStatus = SecItemUpdate(
+            query as CFDictionary,
+            [kSecValueData as String: data] as CFDictionary
+        )
+        if updateStatus == errSecSuccess { return }
+        guard updateStatus == errSecItemNotFound else {
+            throw CrediSafeError.storage("Keychain update failed (\(updateStatus)).")
+        }
+
         var attributes = query
         attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw CrediSafeError.storage("Keychain write failed (\(status)).")
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUserAuthentication
+        let addStatus = SecItemAdd(attributes as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            throw CrediSafeError.storage("Keychain write failed (\(addStatus)).")
         }
     }
 
