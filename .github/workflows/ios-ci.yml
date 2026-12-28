@@ -48,6 +48,7 @@ jobs:
           test -x "$extract_dir/xcodegen/install.sh"
           PREFIX="$install_prefix" "$extract_dir/xcodegen/install.sh"
           echo "$install_prefix/bin" >> "$GITHUB_PATH"
+          export PATH="$install_prefix/bin:$PATH"
           xcodegen --version
 
       - name: Generate Xcode project
