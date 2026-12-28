@@ -355,6 +355,51 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Self-service account deletion is server-authoritative. The local
+    /// SQLite queue is erased only after the backend transaction confirms success.
+    func deleteAccount(password: String?, confirmation: String) async -> Bool {
+        guard !recorder.isRecording else {
+            errorMessage = "Finish the active journey before deleting this account. No evidence has been removed."
+            return false
+        }
+        do {
+            let token = try await validToken()
+            let request = DeleteAccountRequest(
+                confirmation: confirmation,
+                password: password?.isEmpty == true ? nil : password
+            )
+            let response: DeleteAccountResponse = try await APIClient.shared.post(
+                "account/delete",
+                body: request,
+                token: token
+            )
+            guard response.deleted, let userId = currentUserId else {
+                throw CrediSafeError.server("The server did not confirm account deletion.")
+            }
+
+            // The server has committed deletion. Always clear credentials even
+            // if a local SQLite file is temporarily unavailable.
+            let localCleanupError: String?
+            do {
+                try LocalTripStore.shared.deleteAll(userId: userId)
+                localCleanupError = nil
+            } catch {
+                localCleanupError = error.localizedDescription
+            }
+            clearSession()
+
+            if let localCleanupError {
+                errorMessage = "Your server account was deleted, but this iPhone could not erase its local journey cache: \(localCleanupError). Keep the app installed and contact CrediSafe support before sharing this device."
+            } else {
+                infoMessage = response.message
+            }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     func logout() async {
         if let refresh = KeychainStore.load("refresh") {
             let body = RefreshRequest(deviceId: KeychainStore.deviceId, refreshToken: refresh)

@@ -309,6 +309,25 @@ final class LocalTripStore {
         return records.filter { $0.userId == userId }
     }
 
+    /// Erases all local journey headers and evidence for one account after
+    /// the server has confirmed account deletion. SQLite cascades samples/events.
+    func deleteAll(userId: String) throws {
+        guard !userId.isEmpty, let database else {
+            throw CrediSafeError.storage("Local journey database is unavailable.")
+        }
+        var statement: OpaquePointer?
+        let sql = "DELETE FROM trips WHERE json_extract(payload, '$.userId') = ?"
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw CrediSafeError.storage("Could not prepare local account-data deletion.")
+        }
+        defer { sqlite3_finalize(statement) }
+        bind(userId, to: statement, at: 1)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw CrediSafeError.storage("Could not erase local journey evidence.")
+        }
+    }
+
     func pending(userId: String, includeServerPending: Bool = false) -> [TripDraft] {
         guard !userId.isEmpty else { return [] }
         return all(userId: userId).filter {

@@ -13,6 +13,18 @@ struct RefreshRequest: Encodable {
     let refreshToken: String
 }
 
+struct DeleteAccountRequest: Encodable {
+    let confirmation: String
+    let password: String?
+}
+
+struct DeleteAccountResponse: Decodable {
+    let deleted: Bool
+    let deletedJourneyCount: Int
+    let linkedWebsiteAccountRemains: Bool
+    let message: String
+}
+
 struct AuthResponse: Decodable {
     let accessToken: String
     let expiresIn: Int
