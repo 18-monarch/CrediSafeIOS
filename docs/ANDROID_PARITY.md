@@ -24,6 +24,16 @@ This document uses Android Beta 4.11 as the functional reference. It is a parity
 | Android app-status check-in | Existing endpoint is Android-specific | Not integrated |
 | MapLibre / OpenFreeMap | Native MapKit | Initial location map; road context remains server-side |
 
+## Shared account and platform contract
+
+The iOS sign-in request declares `platform: "IOS"`. The backend persists this value on the refresh-session row, signs it into the access token, and verifies it against the durable session on authenticated requests. Android clients that omit the field remain `ANDROID`; existing Android sessions and trip rows are preserved as Android by additive database defaults.
+
+Trip provenance is assigned by the API from the authenticated session, never from a client-supplied trip field. An existing trip UUID cannot be re-used under another platform.
+
+`GET /account/me` returns canonical account progression totals (`totalXp`, `rewardPoints`, `currentLevel`, and `verifiedTripCount`). iOS displays these account totals instead of treating a paginated history list as the lifetime ledger.
+
+This platform-provenance change does **not** enable iOS reward finalization. The backend returns `SERVER_PENDING` for iOS completion and writes no XP or reward ledger entries until a calibrated iOS verification ruleset passes release acceptance. Previously uploaded `SERVER_PENDING` journeys can be replayed by an explicit user retry using their existing trip IDs and chunk identities.
+
 ## Telemetry compatibility rules
 
 1. Every sample uses epoch milliseconds in timestampMs.
