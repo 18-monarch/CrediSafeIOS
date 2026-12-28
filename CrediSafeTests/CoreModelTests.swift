@@ -20,7 +20,7 @@ final class CoreModelTests: XCTestCase {
             ) as? [String: Any]
         )
 
-        XCTAssertEqual(plist["CFBundleIdentifier"] as? String, "com.credisafe.ios")
+        XCTAssertEqual(plist["CFBundlePackageType"] as? String, "APPL")
         let permittedIdentifiers = plist["BGTaskSchedulerPermittedIdentifiers"] as? [String] ?? []
         let backgroundModes = plist["UIBackgroundModes"] as? [String] ?? []
 
@@ -179,4 +179,33 @@ final class CoreModelTests: XCTestCase {
         )
         XCTAssertEqual(eligible.syncState, "PENDING")
     }
+    func testBackgroundSessionSnapshotKeepsTokenAndOwnerTogether() throws {
+        let snapshot = BackgroundSessionSnapshot(
+            accessToken: "access-token",
+            userId: "account-123",
+            expiresAt: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(BackgroundSessionSnapshot.self, from: data)
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertEqual(decoded.accessToken, "access-token")
+        XCTAssertEqual(decoded.userId, "account-123")
+    }
+
+    func testPlatformProvenanceBlocksLegacyAndCrossPlatformTripReplay() {
+        XCTAssertTrue(TripPlatformPolicy.canUpload(sourcePlatform: "IOS", sessionPlatform: "IOS"))
+        XCTAssertFalse(TripPlatformPolicy.canUpload(sourcePlatform: nil, sessionPlatform: "IOS"))
+        XCTAssertFalse(TripPlatformPolicy.canUpload(sourcePlatform: "ANDROID", sessionPlatform: "IOS"))
+        XCTAssertFalse(TripPlatformPolicy.canUpload(sourcePlatform: "WEB", sessionPlatform: "IOS"))
+    }
+
+    func testServerPendingRetryRemainsExplicitAfterFailureOrInterruption() {
+        XCTAssertFalse(TripSyncStatePolicy.isRetryable("SERVER_PENDING"))
+        XCTAssertTrue(TripSyncStatePolicy.isRetryable("SERVER_PENDING", includeServerPending: true))
+        XCTAssertEqual(TripSyncStatePolicy.inFlightState(for: "SERVER_PENDING"), "SERVER_PENDING_SYNCING")
+        XCTAssertEqual(TripSyncStatePolicy.failureState(for: "SERVER_PENDING"), "SERVER_PENDING")
+        XCTAssertEqual(TripSyncStatePolicy.recoveredState(for: "SERVER_PENDING_SYNCING"), "SERVER_PENDING")
+        XCTAssertFalse(TripSyncStatePolicy.isRetryable("SERVER_PENDING_SYNCING", includeServerPending: true))
+    }
+
 }

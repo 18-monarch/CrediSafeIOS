@@ -311,12 +311,9 @@ final class LocalTripStore {
 
     func pending(userId: String, includeServerPending: Bool = false) -> [TripDraft] {
         guard !userId.isEmpty else { return [] }
-        let retryableStates = includeServerPending
-            ? ["PENDING", "FAILED", "SERVER_RETRY", "SERVER_PENDING"]
-            : ["PENDING", "FAILED", "SERVER_RETRY"]
         return all(userId: userId).filter {
             $0.classification == "ELIGIBLE" &&
-            retryableStates.contains($0.syncState)
+            TripSyncStatePolicy.isRetryable($0.syncState, includeServerPending: includeServerPending)
         }
     }
 
@@ -326,7 +323,7 @@ final class LocalTripStore {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(
             database,
-            "UPDATE trips SET sync_state=CASE WHEN sync_state='RECORDING' THEN 'INTERRUPTED' WHEN sync_state='SYNCING' THEN 'FAILED' ELSE sync_state END, updated_at=? WHERE sync_state IN ('RECORDING','SYNCING')",
+            "UPDATE trips SET sync_state=CASE WHEN sync_state='RECORDING' THEN 'INTERRUPTED' WHEN sync_state='SYNCING' THEN 'FAILED' WHEN sync_state='SERVER_PENDING_SYNCING' THEN 'SERVER_PENDING' ELSE sync_state END, updated_at=? WHERE sync_state IN ('RECORDING','SYNCING','SERVER_PENDING_SYNCING')",
             -1,
             &statement,
             nil

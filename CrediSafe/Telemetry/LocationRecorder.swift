@@ -129,6 +129,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         var draft = TripDraft(
             id: id,
             userId: activeUserId,
+            sourcePlatform: "IOS",
             startedAt: Int64(start.timeIntervalSince1970 * 1000),
             endedAt: Int64(end.timeIntervalSince1970 * 1000),
             distanceM: distanceM,
@@ -208,6 +209,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         return TripDraft(
             id: activeId ?? UUID().uuidString.lowercased(),
             userId: activeUserId,
+            sourcePlatform: "IOS",
             startedAt: Int64(start.timeIntervalSince1970 * 1000),
             endedAt: endedAt,
             distanceM: distanceM,

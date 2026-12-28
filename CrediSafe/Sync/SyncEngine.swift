@@ -120,8 +120,25 @@ enum SyncEngine {
             userId: userId,
             includeServerPending: includeServerPending
         ) {
+            // Old drafts have no trustworthy platform provenance. Do not replay
+            // them under an iOS bearer: migrated server rows retain Android as
+            // their legacy source, and silently reattributing breaks the audit trail.
+            guard TripPlatformPolicy.canUpload(
+                sourcePlatform: trip.sourcePlatform,
+                sessionPlatform: "IOS"
+            ) else {
+                LocalTripStore.shared.updateState(
+                    id: trip.id,
+                    state: "LEGACY_PLATFORM_BLOCKED",
+                    error: TripPlatformPolicy.legacyReplayBlockedMessage
+                )
+                outcomes[trip.id] = "LEGACY_PLATFORM_BLOCKED"
+                continue
+            }
+
+            let inFlightState = TripSyncStatePolicy.inFlightState(for: trip.syncState)
             do {
-                LocalTripStore.shared.updateState(id: trip.id, state: "SYNCING")
+                LocalTripStore.shared.updateState(id: trip.id, state: inFlightState)
                 let result = try await upload(trip, token: token)
                 let state: String
                 if result.eligible == true {
@@ -138,12 +155,13 @@ enum SyncEngine {
                 )
                 outcomes[trip.id] = state
             } catch {
+                let failureState = TripSyncStatePolicy.failureState(for: trip.syncState)
                 LocalTripStore.shared.updateState(
                     id: trip.id,
-                    state: "FAILED",
+                    state: failureState,
                     error: error.localizedDescription
                 )
-                outcomes[trip.id] = error.localizedDescription
+                outcomes[trip.id] = failureState
             }
         }
         return outcomes

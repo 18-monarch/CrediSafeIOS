@@ -39,22 +39,21 @@ final class BackgroundSyncScheduler {
             // Refresh tokens rotate server-side. Do not run a second, independent
             // refresh flow in the background: the foreground AppModel owns the
             // single-flight refresh and persists the rotated credentials.
-            guard let accessToken = KeychainStore.load("access"),
-                  let expiry = UserDefaults.standard.object(forKey: "credisafe_access_expiry") as? Date,
-                  expiry.timeIntervalSinceNow > 60,
-                  let storedUserId = UserDefaults.standard.string(forKey: "credisafe_user_id") else {
+            guard let session = KeychainStore.loadBackgroundSession(),
+                  session.expiresAt.timeIntervalSinceNow > 60 else {
                 return
             }
 
             shouldReschedule = true
-            guard KeychainStore.load("access") == accessToken,
-                  UserDefaults.standard.string(forKey: "credisafe_user_id") == storedUserId else {
+            // Re-read the single atomic envelope before starting network work.
+            // Never pair a Keychain token with a separately updated owner value.
+            guard KeychainStore.loadBackgroundSession() == session else {
                 return
             }
 
             let outcomes = await SyncEngine.syncPending(
-                token: accessToken,
-                userId: storedUserId
+                token: session.accessToken,
+                userId: session.userId
             )
             success = outcomes.values.allSatisfy {
                 $0 == "SYNCED" || $0 == "SERVER_REJECTED" || $0 == "SERVER_PENDING"

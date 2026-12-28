@@ -54,6 +54,14 @@ struct HistoryView: View {
                                 Text(Date(timeIntervalSince1970: Double(trip.startedAt) / 1_000)
                                     .formatted(date: .abbreviated, time: .shortened))
                                     .font(.subheadline)
+                                Text("Source: \(trip.sourcePlatform ?? "Legacy / unknown")")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                if trip.syncState == "LEGACY_PLATFORM_BLOCKED" {
+                                    Label("Kept on this iPhone · not replayed", systemImage: "lock.shield")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
                                 if let error = trip.lastSyncError {
                                     Text(error).font(.caption).foregroundStyle(.secondary)
                                 }

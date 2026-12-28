@@ -44,12 +44,12 @@ final class AppModel: ObservableObject {
         defer { isRestoring = false }
         let savedUserId = UserDefaults.standard.string(forKey: "credisafe_user_id")
         localTrips = savedUserId.map { LocalTripStore.shared.all(userId: $0) } ?? []
-        guard let saved = KeychainStore.load("access"),
-              let expiry = UserDefaults.standard.object(forKey: "credisafe_access_expiry") as? Date else {
+        guard KeychainStore.load("access") != nil || KeychainStore.load("refresh") != nil else {
+            KeychainStore.delete(account: "background_session")
             return
         }
-        accessToken = saved
-        accessExpiry = expiry
+        accessToken = KeychainStore.load("access")
+        accessExpiry = UserDefaults.standard.object(forKey: "credisafe_access_expiry") as? Date ?? .distantPast
         do {
             accessToken = try await validToken()
             await reloadAccountData()
@@ -70,11 +70,15 @@ final class AppModel: ObservableObject {
 
     func authenticate(email: String, password: String, name: String?) async {
         sessionGeneration += 1
+        let generation = sessionGeneration
+        let previousRefreshToken = KeychainStore.load("refresh")
         tokenRefreshTask?.cancel()
         tokenRefreshTask = nil
         isBusy = true
         errorMessage = nil
-        defer { isBusy = false }
+        defer {
+            if sessionGeneration == generation { isBusy = false }
+        }
         do {
             let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = AuthRequest(
@@ -85,10 +89,33 @@ final class AppModel: ObservableObject {
                 platform: "IOS"
             )
             let response: AuthResponse = try await APIClient.shared.post("auth/session", body: request)
+            guard sessionGeneration == generation else { return }
+
+            // Revoke the previous device session after the replacement session
+            // has been created, but before publishing the new account locally.
+            if let previousRefreshToken,
+               previousRefreshToken != response.refreshToken {
+                let body = RefreshRequest(
+                    deviceId: KeychainStore.deviceId,
+                    refreshToken: previousRefreshToken
+                )
+                let _: EmptyResponse? = try? await APIClient.shared.post("auth/logout", body: body)
+            }
+            guard sessionGeneration == generation else { return }
+
+            if UserDefaults.standard.string(forKey: "credisafe_user_id") != response.userId {
+                account = nil
+                trips = []
+                vehicles = []
+                selectedVehicleId = nil
+                localTrips = LocalTripStore.shared.all(userId: response.userId)
+            }
             try persist(response)
             accessToken = response.accessToken
             await reloadAccountData()
-            BackgroundSyncScheduler.shared.schedule()
+            if sessionGeneration == generation {
+                BackgroundSyncScheduler.shared.schedule()
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -139,6 +166,16 @@ final class AppModel: ObservableObject {
         let expiry = Date(timeIntervalSinceNow: TimeInterval(response.expiresIn))
         UserDefaults.standard.set(expiry, forKey: "credisafe_access_expiry")
         UserDefaults.standard.set(response.userId, forKey: "credisafe_user_id")
+        // This one Keychain write atomically binds the background bearer to its
+        // account owner. Failure only disables background sync; it never mixes
+        // a token from one account with an owner ID from another.
+        try? KeychainStore.saveBackgroundSession(
+            BackgroundSessionSnapshot(
+                accessToken: response.accessToken,
+                userId: response.userId,
+                expiresAt: expiry
+            )
+        )
         accessExpiry = expiry
     }
 
@@ -165,17 +202,32 @@ final class AppModel: ObservableObject {
     }
 
     func reloadAccountData() async {
+        let generation = sessionGeneration
         do {
             let token = try await validToken()
+            guard sessionGeneration == generation else { return }
             async let accountRequest: AccountResponse = APIClient.shared.get("account/me", token: token)
             async let tripRequest = loadAllTrips(token: token)
             async let vehicleRequest: [Vehicle] = APIClient.shared.get("vehicles", token: token)
             let values = try await (accountRequest, tripRequest, vehicleRequest)
+            guard sessionGeneration == generation else { return }
+            guard values.0.account.id == UserDefaults.standard.string(forKey: "credisafe_user_id") else {
+                throw CrediSafeError.notAuthenticated
+            }
             account = values.0
             trips = values.1
             vehicles = values.2
             selectedVehicleId = vehicles.first(where: { $0.isPrimary })?.id ?? vehicles.first?.id
             localTrips = LocalTripStore.shared.all(userId: values.0.account.id)
+            if let currentToken = accessToken {
+                try? KeychainStore.saveBackgroundSession(
+                    BackgroundSessionSnapshot(
+                        accessToken: currentToken,
+                        userId: values.0.account.id,
+                        expiresAt: accessExpiry
+                    )
+                )
+            }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -229,11 +281,18 @@ final class AppModel: ObservableObject {
         do {
             let token = try await validToken()
             guard let userId = currentUserId else { throw CrediSafeError.notAuthenticated }
-            // Explicit user retry also replays previously uploaded SERVER_PENDING
-            // evidence with the same trip ID/chunk indexes. Server idempotency prevents
-            // duplicate records or awards when the iOS validator is eventually enabled.
-            _ = await SyncEngine.syncPending(token: token, userId: userId, includeServerPending: true)
+            // Only an explicit tap may replay iOS SERVER_PENDING evidence. The
+            // sync engine preserves that state if this retry is interrupted.
+            let outcomes = await SyncEngine.syncPending(
+                token: token,
+                userId: userId,
+                includeServerPending: true
+            )
             localTrips = LocalTripStore.shared.all(userId: userId)
+            let legacyBlocked = outcomes.values.filter { $0 == "LEGACY_PLATFORM_BLOCKED" }.count
+            if legacyBlocked > 0 {
+                infoMessage = "\(legacyBlocked) older journey(s) cannot be replayed under the iOS session. They remain stored on this iPhone; record new journeys with the current iOS app."
+            }
             await reloadAccountData()
         } catch {
             errorMessage = error.localizedDescription
