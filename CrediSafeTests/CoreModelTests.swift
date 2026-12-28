@@ -36,6 +36,27 @@ final class CoreModelTests: XCTestCase {
             backgroundModes.contains("processing"),
             "The packaged app must declare processing for best-effort background sync."
         )
+
+        // Apple requires the privacy manifest to be embedded in the app bundle,
+        // not merely present in the source repository.
+        let privacyManifestURL = appBundleURL.appendingPathComponent("PrivacyInfo.xcprivacy")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: privacyManifestURL.path),
+            "PrivacyInfo.xcprivacy must be present in the packaged app."
+        )
+        let privacyData = try Data(contentsOf: privacyManifestURL)
+        let privacyPlist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: privacyData,
+                options: [],
+                format: nil
+            ) as? [String: Any]
+        )
+        let collectedTypes = try XCTUnwrap(
+            privacyPlist["NSPrivacyCollectedDataTypes"] as? [[String: Any]]
+        )
+        XCTAssertGreaterThanOrEqual(collectedTypes.count, 6)
+        XCTAssertEqual(privacyPlist["NSPrivacyTracking"] as? Bool, false)
     }
     func testAPIClientSupportsAnIsolatedStagingBaseURL() throws {
         let stagingURL = try XCTUnwrap(URL(string: "https://credisafe-staging.example.com/v1/"))

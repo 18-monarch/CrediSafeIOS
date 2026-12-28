@@ -89,4 +89,9 @@ jobs:
           test -d "$archive_path/Products/Applications/CrediSafe.app"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
             "$archive_path/Products/Applications/CrediSafe.app/Info.plist"
+          privacy_manifest="$archive_path/Products/Applications/CrediSafe.app/PrivacyInfo.xcprivacy"
+          test -f "$privacy_manifest"
+          plutil -lint "$privacy_manifest"
+          /usr/libexec/PlistBuddy -c 'Print :NSPrivacyCollectedDataTypes' "$privacy_manifest"
+
 
