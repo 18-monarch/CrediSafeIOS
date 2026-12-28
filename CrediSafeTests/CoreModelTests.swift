@@ -135,6 +135,8 @@ final class CoreModelTests: XCTestCase {
         XCTAssertEqual(restored.userId, "owner-1")
         XCTAssertEqual(restored.syncState, "FAILED")
         XCTAssertEqual(restored.lastSyncError, "offline")
+        XCTAssertNil(restored.sourcePlatform)
+        XCTAssertFalse(TripPlatformPolicy.canUpload(sourcePlatform: restored.sourcePlatform, sessionPlatform: "IOS"))
     }
 
     func testServerTripDecodesSnakeCaseAndNumericStrings() throws {

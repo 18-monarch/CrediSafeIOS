@@ -89,7 +89,18 @@ final class AppModel: ObservableObject {
                 platform: "IOS"
             )
             let response: AuthResponse = try await APIClient.shared.post("auth/session", body: request)
-            guard sessionGeneration == generation else { return }
+            guard sessionGeneration == generation else {
+                // A sign-in response that lost the account-switch race must not
+                // leave an untracked refresh session active on the server.
+                if let staleRefresh = response.refreshToken {
+                    let staleLogout = RefreshRequest(
+                        deviceId: KeychainStore.deviceId,
+                        refreshToken: staleRefresh
+                    )
+                    let _: EmptyResponse? = try? await APIClient.shared.post("auth/logout", body: staleLogout)
+                }
+                return
+            }
 
             // Revoke the previous device session after the replacement session
             // has been created, but before publishing the new account locally.
@@ -161,6 +172,10 @@ final class AppModel: ObservableObject {
         // the new refresh token still allows recovery.
         if let refresh = response.refreshToken {
             try KeychainStore.save(refresh, account: "refresh")
+        } else {
+            // Never keep a refresh credential belonging to the previous account
+            // when a replacement authentication response omits one.
+            KeychainStore.delete(account: "refresh")
         }
         try KeychainStore.save(response.accessToken, account: "access")
         let expiry = Date(timeIntervalSinceNow: TimeInterval(response.expiresIn))
