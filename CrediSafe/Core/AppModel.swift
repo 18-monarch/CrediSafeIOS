@@ -16,6 +16,8 @@ final class AppModel: ObservableObject {
     let recorder = LocationRecorder()
 
     private var accessExpiry: Date = .distantPast
+    private var tokenRefreshTask: Task<String, Error>?
+    private var sessionGeneration = 0
 
     var isAuthenticated: Bool { accessToken != nil }
     // Prefer backend-owned account totals; trip-list pagination is a display/history view,
@@ -58,6 +60,9 @@ final class AppModel: ObservableObject {
     }
 
     func authenticate(email: String, password: String, name: String?) async {
+        sessionGeneration += 1
+        tokenRefreshTask?.cancel()
+        tokenRefreshTask = nil
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -82,14 +87,32 @@ final class AppModel: ObservableObject {
 
     func validToken() async throws -> String {
         if let accessToken, accessExpiry.timeIntervalSinceNow > 60 { return accessToken }
-        guard let refresh = KeychainStore.load("refresh") else { throw CrediSafeError.notAuthenticated }
-        let response: AuthResponse = try await APIClient.shared.post(
-            "auth/refresh",
-            body: RefreshRequest(deviceId: KeychainStore.deviceId, refreshToken: refresh)
-        )
-        try persist(response)
-        accessToken = response.accessToken
-        return response.accessToken
+        if let existingRefresh = tokenRefreshTask {
+            return try await existingRefresh.value
+        }
+        guard let refresh = KeychainStore.load("refresh") else {
+            throw CrediSafeError.notAuthenticated
+        }
+
+        let generation = sessionGeneration
+        let refreshTask = Task { @MainActor [weak self] () throws -> String in
+            guard let self else { throw CrediSafeError.notAuthenticated }
+            let response: AuthResponse = try await APIClient.shared.post(
+                "auth/refresh",
+                body: RefreshRequest(deviceId: KeychainStore.deviceId, refreshToken: refresh)
+            )
+            // Logout or account switching while the request was in flight must
+            // not resurrect the previous session or overwrite the new account.
+            guard self.sessionGeneration == generation else {
+                throw CrediSafeError.notAuthenticated
+            }
+            try self.persist(response)
+            self.accessToken = response.accessToken
+            return response.accessToken
+        }
+        tokenRefreshTask = refreshTask
+        defer { tokenRefreshTask = nil }
+        return try await refreshTask.value
     }
 
     private func persist(_ response: AuthResponse) throws {
@@ -226,6 +249,9 @@ final class AppModel: ObservableObject {
     }
 
     private func clearSession() {
+        sessionGeneration += 1
+        tokenRefreshTask?.cancel()
+        tokenRefreshTask = nil
         KeychainStore.deleteAll()
         UserDefaults.standard.removeObject(forKey: "credisafe_access_expiry")
         UserDefaults.standard.removeObject(forKey: "credisafe_user_id")
