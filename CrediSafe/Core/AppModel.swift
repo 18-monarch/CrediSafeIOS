@@ -95,7 +95,7 @@ final class AppModel: ObservableObject {
         }
 
         let generation = sessionGeneration
-        let refreshTask = Task { @MainActor [weak self] () throws -> String in
+        let refreshTask: Task<String, Error> = Task { @MainActor [weak self] in
             guard let self else { throw CrediSafeError.notAuthenticated }
             let response: AuthResponse = try await APIClient.shared.post(
                 "auth/refresh",
