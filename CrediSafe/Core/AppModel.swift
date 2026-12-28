@@ -26,7 +26,7 @@ final class AppModel: ObservableObject {
     private func ensurePlatformReadiness() async throws {
         if platformReadinessExpiresAt.timeIntervalSinceNow > 0 { return }
         _ = try await APIClient.shared.checkPlatformReadiness()
-        platformReadinessExpiresAt = Date(timeIntervalSinceNow: 120)
+        platformReadinessExpiresAt = Date(timeIntervalSinceNow: 30)
     }
 
     var isAuthenticated: Bool { accessToken != nil }
@@ -196,13 +196,20 @@ final class AppModel: ObservableObject {
         // This one Keychain write atomically binds the background bearer to its
         // account owner. Failure only disables background sync; it never mixes
         // a token from one account with an owner ID from another.
-        try? KeychainStore.saveBackgroundSession(
-            BackgroundSessionSnapshot(
-                accessToken: response.accessToken,
-                userId: response.userId,
-                expiresAt: expiry
+        do {
+            try KeychainStore.saveBackgroundSession(
+                BackgroundSessionSnapshot(
+                    accessToken: response.accessToken,
+                    userId: response.userId,
+                    expiresAt: expiry
+                )
             )
-        )
+        } catch {
+            // A stale background snapshot is more dangerous than skipping
+            // background uploads. Foreground auth remains usable; background
+            // work is disabled until a later successful snapshot write.
+            KeychainStore.delete(account: "background_session")
+        }
         accessExpiry = expiry
     }
 
@@ -247,13 +254,17 @@ final class AppModel: ObservableObject {
             selectedVehicleId = vehicles.first(where: { $0.isPrimary })?.id ?? vehicles.first?.id
             localTrips = LocalTripStore.shared.all(userId: values.0.account.id)
             if let currentToken = accessToken {
-                try? KeychainStore.saveBackgroundSession(
-                    BackgroundSessionSnapshot(
-                        accessToken: currentToken,
-                        userId: values.0.account.id,
-                        expiresAt: accessExpiry
+                do {
+                    try KeychainStore.saveBackgroundSession(
+                        BackgroundSessionSnapshot(
+                            accessToken: currentToken,
+                            userId: values.0.account.id,
+                            expiresAt: accessExpiry
+                        )
                     )
-                )
+                } catch {
+                    KeychainStore.delete(account: "background_session")
+                }
             }
             errorMessage = nil
         } catch {
