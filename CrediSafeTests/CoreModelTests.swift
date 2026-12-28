@@ -2,11 +2,20 @@ import XCTest
 @testable import CrediSafe
 
 final class CoreModelTests: XCTestCase {
-    func testAppDeclaresBackgroundLocationAndSyncTaskCapabilities() {
-        let permittedIdentifiers = Bundle.main.object(
+    func testAppDeclaresBackgroundLocationAndSyncTaskCapabilities() throws {
+        // XCTest runs inside the hosted app, but Bundle.main can resolve to the
+        // test runner bundle. Read the containing .app Info.plist explicitly.
+        let testBundle = Bundle(for: CoreModelTests.self)
+        let appBundleURL = testBundle.bundleURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let appBundle = try XCTUnwrap(Bundle(url: appBundleURL))
+        XCTAssertEqual(appBundle.bundleIdentifier, "com.credisafe.ios")
+
+        let permittedIdentifiers = appBundle.object(
             forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers"
         ) as? [String] ?? []
-        let backgroundModes = Bundle.main.object(
+        let backgroundModes = appBundle.object(
             forInfoDictionaryKey: "UIBackgroundModes"
         ) as? [String] ?? []
 
