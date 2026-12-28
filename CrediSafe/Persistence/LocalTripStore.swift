@@ -309,11 +309,14 @@ final class LocalTripStore {
         return records.filter { $0.userId == userId }
     }
 
-    func pending(userId: String) -> [TripDraft] {
+    func pending(userId: String, includeServerPending: Bool = false) -> [TripDraft] {
         guard !userId.isEmpty else { return [] }
+        let retryableStates = includeServerPending
+            ? ["PENDING", "FAILED", "SERVER_RETRY", "SERVER_PENDING"]
+            : ["PENDING", "FAILED", "SERVER_RETRY"]
         return all(userId: userId).filter {
             $0.classification == "ELIGIBLE" &&
-            ["PENDING", "FAILED", "SERVER_RETRY"].contains($0.syncState)
+            retryableStates.contains($0.syncState)
         }
     }
 
