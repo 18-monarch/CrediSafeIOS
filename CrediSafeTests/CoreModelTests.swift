@@ -125,14 +125,14 @@ final class CoreModelTests: XCTestCase {
 
     func testEligibilityBlocksLowMotionCoverageAndAllowsQualifiedEvidence() {
         let blocked = TripEligibilityPolicy.assess(
-            distanceM: 1_000, durationMs: 180_000, gpsQuality: 0.9,
+            distanceM: 1_000, durationMs: 180_000, averageSpeedKmh: 30, gpsQuality: 0.9,
             sensorQuality: 0.1, telemetryQuality: 0.6, sampleCount: 100,
             integrityFlags: [], mobilityMode: "DRIVING", mobilityConfidence: 90
         )
         XCTAssertEqual(blocked.syncState, "NOT_ELIGIBLE")
 
         let eligible = TripEligibilityPolicy.assess(
-            distanceM: 1_000, durationMs: 180_000, gpsQuality: 0.9,
+            distanceM: 1_000, durationMs: 180_000, averageSpeedKmh: 30, gpsQuality: 0.9,
             sensorQuality: 0.8, telemetryQuality: 0.86, sampleCount: 100,
             integrityFlags: [], mobilityMode: "DRIVING", mobilityConfidence: 90
         )
