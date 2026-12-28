@@ -1,0 +1,55 @@
+name: CrediSafe
+options:
+  bundleIdPrefix: com.credisafe
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    ENABLE_PREVIEWS: "YES"
+    SUPPORTS_MACCATALYST: "NO"
+    GENERATE_INFOPLIST_FILE: "NO"
+targets:
+  CrediSafe:
+    type: application
+    platform: iOS
+    sources:
+      - path: CrediSafe
+    info:
+      path: Config/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.credisafe.ios
+        PRODUCT_NAME: CrediSafe
+        INFOPLIST_KEY_CFBundleDisplayName: CrediSafe
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_BITCODE: "NO"
+  CrediSafeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CrediSafeTests
+    dependencies:
+      - target: CrediSafe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.credisafe.ios.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CrediSafe.app/CrediSafe"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  CrediSafe:
+    build:
+      targets:
+        CrediSafe: all
+        CrediSafeTests: [test]
+    test:
+      targets:
+        - CrediSafeTests
