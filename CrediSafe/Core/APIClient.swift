@@ -2,14 +2,18 @@ import Foundation
 
 final class APIClient {
     static let shared = APIClient()
-    let baseURL = URL(string: "https://credisafeandroid.onrender.com/v1/")!
+    let baseURL: URL
 
     private let session: URLSession
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, baseURL: URL? = nil) {
         self.session = session
+        let configuredBaseURL = Bundle.main.object(forInfoDictionaryKey: "CrediSafeAPIBaseURL") as? String
+        self.baseURL = baseURL
+            ?? configuredBaseURL.flatMap { URL(string: $0) }
+            ?? URL(string: "https://credisafeandroid.onrender.com/v1/")!
         self.encoder = JSONEncoder()
         self.encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         self.decoder = JSONDecoder()
