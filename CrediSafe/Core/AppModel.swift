@@ -129,8 +129,13 @@ final class AppModel: ObservableObject {
     }
 
     private func persist(_ response: AuthResponse) throws {
+        // Persist the rotated refresh token first. If writing the access token
+        // subsequently fails, the current access token can expire normally and
+        // the new refresh token still allows recovery.
+        if let refresh = response.refreshToken {
+            try KeychainStore.save(refresh, account: "refresh")
+        }
         try KeychainStore.save(response.accessToken, account: "access")
-        if let refresh = response.refreshToken { try KeychainStore.save(refresh, account: "refresh") }
         let expiry = Date(timeIntervalSinceNow: TimeInterval(response.expiresIn))
         UserDefaults.standard.set(expiry, forKey: "credisafe_access_expiry")
         UserDefaults.standard.set(response.userId, forKey: "credisafe_user_id")
