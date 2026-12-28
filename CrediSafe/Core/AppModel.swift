@@ -111,7 +111,11 @@ final class AppModel: ObservableObject {
             return response.accessToken
         }
         tokenRefreshTask = refreshTask
-        defer { tokenRefreshTask = nil }
+        defer {
+            if sessionGeneration == generation {
+                tokenRefreshTask = nil
+            }
+        }
         return try await refreshTask.value
     }
 
