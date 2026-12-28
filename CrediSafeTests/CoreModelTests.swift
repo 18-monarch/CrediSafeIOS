@@ -2,6 +2,35 @@ import XCTest
 @testable import CrediSafe
 
 final class CoreModelTests: XCTestCase {
+    func testAuthRequestEncodesTrustedIOSPlatform() throws {
+        let request = AuthRequest(
+            deviceId: "device-1",
+            email: "driver@example.com",
+            password: "password123",
+            name: nil,
+            platform: "IOS"
+        )
+        let data = try JSONEncoder().encode(request)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["platform"] as? String, "IOS")
+    }
+
+    func testAccountProgressionDecodesCanonicalServerTotals() throws {
+        let json = Data("""
+        {
+          "totalXp": 725,
+          "rewardPoints": 94,
+          "currentLevel": 4,
+          "verifiedTripCount": 31
+        }
+        """.utf8)
+        let progression = try JSONDecoder().decode(AccountProgression.self, from: json)
+        XCTAssertEqual(progression.totalXp, 725)
+        XCTAssertEqual(progression.rewardPoints, 94)
+        XCTAssertEqual(progression.currentLevel, 4)
+        XCTAssertEqual(progression.verifiedTripCount, 31)
+    }
+
     func testTelemetrySampleEncodesServerContractKeys() throws {
         let sample = TelemetrySample(
             tripId: "trip-1",
