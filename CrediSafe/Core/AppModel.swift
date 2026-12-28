@@ -55,7 +55,16 @@ final class AppModel: ObservableObject {
             await reloadAccountData()
             BackgroundSyncScheduler.shared.schedule()
         } catch {
-            clearSession()
+            if let authError = error as? CrediSafeError,
+               case .notAuthenticated = authError {
+                // Only an authoritative authentication failure should erase a
+                // saved session. Network errors, timeouts and server outages must
+                // not sign the user out or discard their locally queued journeys.
+                clearSession()
+            } else {
+                errorMessage = error.localizedDescription
+                infoMessage = "CrediSafe could not reconnect right now. Your saved session and on-device journey queue have been retained. Check your connection and retry."
+            }
         }
     }
 
