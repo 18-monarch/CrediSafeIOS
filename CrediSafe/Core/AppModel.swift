@@ -16,8 +16,18 @@ final class AppModel: ObservableObject {
     let recorder = LocationRecorder()
 
     private var accessExpiry: Date = .distantPast
+    private var platformReadinessExpiresAt: Date = .distantPast
     private var tokenRefreshTask: Task<String, Error>?
     private var sessionGeneration = 0
+
+    /// The production API must explicitly report the migrated mobile-platform
+    /// columns and shared account contract. Cache success briefly; fail closed
+    /// when the health response is absent, old, or incomplete.
+    private func ensurePlatformReadiness() async throws {
+        if platformReadinessExpiresAt.timeIntervalSinceNow > 0 { return }
+        _ = try await APIClient.shared.checkPlatformReadiness()
+        platformReadinessExpiresAt = Date(timeIntervalSinceNow: 120)
+    }
 
     var isAuthenticated: Bool { accessToken != nil }
     // Prefer backend-owned account totals; trip-list pagination is a display/history view,
@@ -80,6 +90,7 @@ final class AppModel: ObservableObject {
             if sessionGeneration == generation { isBusy = false }
         }
         do {
+            try await ensurePlatformReadiness()
             let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = AuthRequest(
                 deviceId: KeychainStore.deviceId,
@@ -133,6 +144,7 @@ final class AppModel: ObservableObject {
     }
 
     func validToken() async throws -> String {
+        try await ensurePlatformReadiness()
         if let accessToken, accessExpiry.timeIntervalSinceNow > 60 { return accessToken }
         if let existingRefresh = tokenRefreshTask {
             return try await existingRefresh.value
@@ -348,6 +360,7 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "credisafe_access_expiry")
         UserDefaults.standard.removeObject(forKey: "credisafe_user_id")
         accessToken = nil
+        platformReadinessExpiresAt = .distantPast
         account = nil
         trips = []
         vehicles = []

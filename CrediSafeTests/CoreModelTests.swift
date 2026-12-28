@@ -210,4 +210,38 @@ final class CoreModelTests: XCTestCase {
         XCTAssertFalse(TripSyncStatePolicy.isRetryable("SERVER_PENDING_SYNCING", includeServerPending: true))
     }
 
+    func testPlatformReadinessURLUsesHealthOutsideVersionedAPIPath() throws {
+        let apiURL = try XCTUnwrap(URL(string: "https://staging.example.com/v1/"))
+        XCTAssertEqual(
+            try APIClient.platformReadinessURL(for: apiURL).absoluteString,
+            "https://staging.example.com/health"
+        )
+    }
+
+    func testPlatformReadinessRequiresAllServerMigrationSignals() throws {
+        let readyData = Data("""
+        {
+          "status": "ok",
+          "database": "ok",
+          "authReady": true,
+          "platformColumnsReady": true,
+          "webAccountDataReady": true,
+          "version": "2.7.0"
+        }
+        """.utf8)
+        let ready = try JSONDecoder().decode(PlatformReadinessResponse.self, from: readyData)
+        XCTAssertTrue(ready.supportsIOSPlatformSessions)
+
+        let legacyData = Data("""
+        {
+          "status": "ok",
+          "database": "ok",
+          "authReady": true,
+          "version": "2.6.0"
+        }
+        """.utf8)
+        let legacy = try JSONDecoder().decode(PlatformReadinessResponse.self, from: legacyData)
+        XCTAssertFalse(legacy.supportsIOSPlatformSessions)
+    }
+
 }

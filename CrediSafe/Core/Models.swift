@@ -21,6 +21,23 @@ struct AuthResponse: Decodable {
     let refreshExpiresIn: Int?
 }
 
+struct PlatformReadinessResponse: Decodable {
+    let status: String
+    let database: String
+    let authReady: Bool?
+    let platformColumnsReady: Bool?
+    let webAccountDataReady: Bool?
+    let version: String?
+    
+    var supportsIOSPlatformSessions: Bool {
+        status == "ok" &&
+        database == "ok" &&
+        authReady == true &&
+        platformColumnsReady == true &&
+        webAccountDataReady == true
+    }
+}
+
 struct AccountResponse: Decodable {
     let account: AccountIdentity
     let progression: AccountProgression?

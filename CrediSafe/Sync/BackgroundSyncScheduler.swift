@@ -44,6 +44,11 @@ final class BackgroundSyncScheduler {
                 return
             }
 
+            // Background work must perform the same server-side compatibility
+            // gate as foreground sign-in/sync. A legacy production API must not
+            // receive iOS evidence under its Android-default behavior.
+            _ = try await APIClient.shared.checkPlatformReadiness()
+
             shouldReschedule = true
             // Re-read the single atomic envelope before starting network work.
             // Never pair a Keychain token with a separately updated owner value.
