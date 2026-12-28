@@ -3,27 +3,40 @@ import XCTest
 
 final class CoreModelTests: XCTestCase {
     func testAppDeclaresBackgroundLocationAndSyncTaskCapabilities() throws {
-        // XCTest runs inside the hosted app, but Bundle.main can resolve to the
-        // test runner bundle. Read the containing .app Info.plist explicitly.
+        // Resolve the host app's built plist from the XCTest bundle location.
+        // Read the plist file directly so the test verifies the packaged app
+        // metadata rather than XCTest's filtered Bundle info dictionary.
         let testBundle = Bundle(for: CoreModelTests.self)
         let appBundleURL = testBundle.bundleURL
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let appBundle = try XCTUnwrap(Bundle(url: appBundleURL))
-        XCTAssertEqual(appBundle.bundleIdentifier, "com.credisafe.ios")
+        let plistURL = appBundleURL.appendingPathComponent("Info.plist")
+        let plistData = try Data(contentsOf: plistURL)
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: plistData,
+                options: [],
+                format: nil
+            ) as? [String: Any]
+        )
 
-        let permittedIdentifiers = appBundle.object(
-            forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers"
-        ) as? [String] ?? []
-        let backgroundModes = appBundle.object(
-            forInfoDictionaryKey: "UIBackgroundModes"
-        ) as? [String] ?? []
+        XCTAssertEqual(plist["CFBundleIdentifier"] as? String, "com.credisafe.ios")
+        let permittedIdentifiers = plist["BGTaskSchedulerPermittedIdentifiers"] as? [String] ?? []
+        let backgroundModes = plist["UIBackgroundModes"] as? [String] ?? []
 
-        XCTAssertTrue(permittedIdentifiers.contains("com.credisafe.ios.sync"))
-        XCTAssertTrue(backgroundModes.contains("location"))
-        XCTAssertTrue(backgroundModes.contains("processing"))
+        XCTAssertTrue(
+            permittedIdentifiers.contains("com.credisafe.ios.sync"),
+            "The packaged app must permit the registered background sync identifier."
+        )
+        XCTAssertTrue(
+            backgroundModes.contains("location"),
+            "The packaged app must declare background location for active journeys."
+        )
+        XCTAssertTrue(
+            backgroundModes.contains("processing"),
+            "The packaged app must declare processing for best-effort background sync."
+        )
     }
-
     func testAPIClientSupportsAnIsolatedStagingBaseURL() throws {
         let stagingURL = try XCTUnwrap(URL(string: "https://credisafe-staging.example.com/v1/"))
         let client = APIClient(baseURL: stagingURL)
