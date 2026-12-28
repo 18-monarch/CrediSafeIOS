@@ -2,6 +2,19 @@ import XCTest
 @testable import CrediSafe
 
 final class CoreModelTests: XCTestCase {
+    func testAppDeclaresBackgroundLocationAndSyncTaskCapabilities() {
+        let permittedIdentifiers = Bundle.main.object(
+            forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers"
+        ) as? [String] ?? []
+        let backgroundModes = Bundle.main.object(
+            forInfoDictionaryKey: "UIBackgroundModes"
+        ) as? [String] ?? []
+
+        XCTAssertTrue(permittedIdentifiers.contains("com.credisafe.ios.sync"))
+        XCTAssertTrue(backgroundModes.contains("location"))
+        XCTAssertTrue(backgroundModes.contains("processing"))
+    }
+
     func testAPIClientSupportsAnIsolatedStagingBaseURL() throws {
         let stagingURL = try XCTUnwrap(URL(string: "https://credisafe-staging.example.com/v1/"))
         let client = APIClient(baseURL: stagingURL)
