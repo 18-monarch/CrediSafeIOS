@@ -2,6 +2,12 @@ import XCTest
 @testable import CrediSafe
 
 final class CoreModelTests: XCTestCase {
+    func testAPIClientSupportsAnIsolatedStagingBaseURL() throws {
+        let stagingURL = try XCTUnwrap(URL(string: "https://credisafe-staging.example.com/v1/"))
+        let client = APIClient(baseURL: stagingURL)
+        XCTAssertEqual(client.baseURL, stagingURL)
+    }
+
     func testAuthRequestEncodesTrustedIOSPlatform() throws {
         let request = AuthRequest(
             deviceId: "device-1",
