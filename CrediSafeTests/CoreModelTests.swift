@@ -34,7 +34,7 @@ final class CoreModelTests: XCTestCase {
     }
 
     func testGzipProducesGzipHeader() throws {
-        let value = try TelemetryEncoder.gzip(Data("{\\"ok\\":true}".utf8))
+        let value = try TelemetryEncoder.gzip(Data(#"{"ok":true}"#.utf8))
         XCTAssertGreaterThan(value.count, 18)
         XCTAssertEqual(Array(value.prefix(2)), [0x1f, 0x8b])
     }
