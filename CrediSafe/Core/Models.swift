@@ -5,6 +5,7 @@ struct AuthRequest: Encodable {
     let email: String?
     let password: String?
     let name: String?
+    let platform: String
 }
 
 struct RefreshRequest: Encodable {
@@ -22,8 +23,16 @@ struct AuthResponse: Decodable {
 
 struct AccountResponse: Decodable {
     let account: AccountIdentity
+    let progression: AccountProgression?
     let website: WebsiteConnection
     let checkedAt: String
+}
+
+struct AccountProgression: Decodable {
+    let totalXp: Int
+    let rewardPoints: Int
+    let currentLevel: Int
+    let verifiedTripCount: Int
 }
 
 struct AccountIdentity: Decodable {
