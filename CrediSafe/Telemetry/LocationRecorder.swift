@@ -1,0 +1,369 @@
+import Foundation
+import CoreLocation
+import CoreMotion
+
+@MainActor
+final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var isRecording = false
+    @Published private(set) var statusMessage = "Ready to record"
+    @Published private(set) var distanceM = 0.0
+    @Published private(set) var currentSpeedKmh = 0.0
+    @Published private(set) var sampleCount = 0
+    @Published private(set) var elapsedSeconds = 0.0
+
+    private let locationManager = CLLocationManager()
+    private let motionManager = CMMotionManager()
+    private var activeId: String?
+    private var startedAt: Date?
+    private var previousLocation: CLLocation?
+    private var currentLocation: CLLocation?
+    private var samples: [TelemetrySample] = []
+    private var events: [TripEvent] = []
+    private var integrityFlags: [String] = []
+    private var maxSpeedKmh = 0.0
+    private var gpsQualityTotal = 0.0
+    private var gpsQualityCount = 0
+    private var lastPersistedMotionAt: Int64 = 0
+    private var trueNorthAvailable = false
+    private let detector = MotionEventDetector()
+
+    override init() {
+        super.init()
+        locationManager.delegate = self
+        locationManager.activityType = .automotiveNavigation
+        locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        locationManager.distanceFilter = 2
+        locationManager.pausesLocationUpdatesAutomatically = false
+        locationManager.allowsBackgroundLocationUpdates = true
+        locationManager.showsBackgroundLocationIndicator = true
+    }
+
+    func start() throws {
+        guard !isRecording else { return }
+        let status = locationManager.authorizationStatus
+        guard status == .authorizedAlways || status == .authorizedWhenInUse else {
+            statusMessage = "Location permission is required. Choose Allow While Using App to start."
+            locationManager.requestWhenInUseAuthorization()
+            throw CrediSafeError.locationPermission
+        }
+        guard CLLocationManager.locationServicesEnabled() else {
+            throw CrediSafeError.server("Enable Location Services in iPhone Settings.")
+        }
+
+        activeId = UUID().uuidString.lowercased()
+        startedAt = Date()
+        previousLocation = nil
+        currentLocation = nil
+        samples = []
+        events = []
+        integrityFlags = []
+        detector.reset()
+        distanceM = 0
+        currentSpeedKmh = 0
+        maxSpeedKmh = 0
+        gpsQualityTotal = 0
+        gpsQualityCount = 0
+        sampleCount = 0
+        elapsedSeconds = 0
+        lastPersistedMotionAt = 0
+        isRecording = true
+        statusMessage = "Recording · location indicator active"
+        startMotion()
+        locationManager.startUpdatingLocation()
+    }
+
+    func stop(vehicleId: String?) -> TripDraft? {
+        guard isRecording, let id = activeId, let start = startedAt else { return nil }
+        locationManager.stopUpdatingLocation()
+        motionManager.stopDeviceMotionUpdates()
+        let end = Date()
+        isRecording = false
+        statusMessage = "Journey saved on this iPhone · awaiting server verification"
+
+        let duration = max(0, Int64(end.timeIntervalSince(start) * 1000))
+        let gpsQuality = gpsQualityCount > 0 ? gpsQualityTotal / Double(gpsQualityCount) : 0
+        let motionCoverage = samples.filter { $0.longAcc != nil && $0.latAcc != nil }.count
+        let sensorQuality = samples.isEmpty ? 0 : Double(motionCoverage) / Double(samples.count)
+        let telemetryQuality = 0.6 * gpsQuality + 0.4 * sensorQuality
+        let avgSpeed = duration > 0 ? distanceM * 3_600_000 / Double(duration) : 0
+
+        let draft = TripDraft(
+            id: id,
+            startedAt: Int64(start.timeIntervalSince1970 * 1000),
+            endedAt: Int64(end.timeIntervalSince1970 * 1000),
+            distanceM: distanceM,
+            durationMs: duration,
+            avgSpeedKmh: avgSpeed,
+            maxSpeedKmh: maxSpeedKmh,
+            gpsQuality: gpsQuality,
+            sensorQuality: sensorQuality,
+            telemetryQuality: telemetryQuality,
+            vehicleId: vehicleId,
+            classification: "ELIGIBLE",
+            integrityFlags: integrityFlags,
+            samples: samples,
+            events: events,
+            syncState: "PENDING",
+            lastSyncError: nil
+        )
+        activeId = nil
+        startedAt = nil
+        previousLocation = nil
+        currentLocation = nil
+        return draft
+    }
+
+    func cancel() {
+        locationManager.stopUpdatingLocation()
+        motionManager.stopDeviceMotionUpdates()
+        isRecording = false
+        activeId = nil
+        startedAt = nil
+        previousLocation = nil
+        currentLocation = nil
+        samples.removeAll()
+        events.removeAll()
+        statusMessage = "Recording cancelled"
+    }
+
+    private func startMotion() {
+        guard motionManager.isDeviceMotionAvailable else {
+            statusMessage = "GPS recording active · motion sensors unavailable"
+            return
+        }
+        let available = CMMotionManager.availableAttitudeReferenceFrames()
+        trueNorthAvailable = available.contains(.xTrueNorthZVertical)
+        let frame: CMAttitudeReferenceFrame = trueNorthAvailable
+            ? .xTrueNorthZVertical
+            : .xArbitraryCorrectedZVertical
+        motionManager.deviceMotionUpdateInterval = 1.0 / 25.0
+        motionManager.showsDeviceMovementDisplay = true
+        motionManager.startDeviceMotionUpdates(using: frame, to: .main) { [weak self] motion, _ in
+            guard let motion else { return }
+            self?.processMotion(motion)
+        }
+    }
+
+    private func processMotion(_ motion: CMDeviceMotion) {
+        guard isRecording, let id = activeId else { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let location = currentLocation
+        let isFreshFix = location.map { Date().timeIntervalSince($0.timestamp) <= 5 } ?? false
+        let speed = location.map { max(0, $0.speed * 3.6) } ?? 0
+        let user = motion.userAcceleration
+        let rate = motion.rotationRate
+        let gravity = 9.80665
+
+        let rawAx = user.x * gravity
+        let rawAy = user.y * gravity
+        let rawAz = user.z * gravity
+        var longitudinal: Double?
+        var lateral: Double?
+        var vertical: Double?
+        if trueNorthAvailable, let location, location.course >= 0, isFreshFix {
+            let matrix = motion.attitude.rotationMatrix
+            let north = matrix.m11 * user.x * gravity + matrix.m12 * user.y * gravity + matrix.m13 * user.z * gravity
+            let west = matrix.m21 * user.x * gravity + matrix.m22 * user.y * gravity + matrix.m23 * user.z * gravity
+            let east = -west
+            let up = matrix.m31 * user.x * gravity + matrix.m32 * user.y * gravity + matrix.m33 * user.z * gravity
+            let bearing = location.course * .pi / 180
+            longitudinal = north * cos(bearing) + east * sin(bearing)
+            lateral = -north * sin(bearing) + east * cos(bearing)
+            vertical = up
+        }
+
+        let reliable = longitudinal != nil && lateral != nil &&
+            location?.horizontalAccuracy ?? 999 <= 30 && isFreshFix
+        if let longitudinal, let lateral {
+            let detections = detector.observe(
+                timestampMs: now,
+                longitudinal: longitudinal,
+                lateral: lateral,
+                speedKmh: speed,
+                reliable: reliable
+            )
+            for detection in detections {
+                let kind: String
+                let severity: String
+                switch detection.kind {
+                case .braking: kind = "HARSH_BRAKING"; severity = "MEDIUM"
+                case .acceleration: kind = "HARSH_ACCELERATION"; severity = "MEDIUM"
+                case .cornering: kind = "AGGRESSIVE_CORNERING"; severity = "HIGH"
+                }
+                events.append(TripEvent(
+                    timestampMs: now,
+                    type: kind,
+                    severity: severity,
+                    confidence: detection.confidence,
+                    speedKmh: speed,
+                    longitudinalAccel: longitudinal,
+                    lateralAccel: lateral,
+                    detail: "iOS Motion Rules v2 pilot; calibration required."
+                ))
+            }
+        } else {
+            detector.resetCandidates()
+        }
+
+        guard now - lastPersistedMotionAt >= 100 else { return }
+        lastPersistedMotionAt = now
+        let fixTimestamp = location.map { Int64($0.timestamp.timeIntervalSince1970 * 1000) }
+        let q = motion.attitude.quaternion
+        let sample = TelemetrySample(
+            tripId: id,
+            timestampMs: max(now, (samples.last?.timestampMs ?? 0) + 1),
+            locationTimestampMs: fixTimestamp,
+            latitude: location?.coordinate.latitude,
+            longitude: location?.coordinate.longitude,
+            accuracyM: location?.horizontalAccuracy,
+            speedKmh: location.map { max(0, $0.speed * 3.6) },
+            bearingDeg: location.flatMap { $0.course >= 0 ? $0.course : nil },
+            ax: rawAx, ay: rawAy, az: rawAz,
+            gx: rate.x, gy: rate.y, gz: rate.z,
+            lax: rawAx, lay: rawAy, laz: rawAz,
+            rx: q.x, ry: q.y, rz: q.z, rw: q.w,
+            longAcc: longitudinal, latAcc: lateral, verticalAcc: vertical,
+            jerkLong: nil, jerkLat: nil
+        )
+        samples.append(sample)
+        sampleCount = samples.count
+        elapsedSeconds = Date().timeIntervalSince(startedAt ?? Date())
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        if status == .authorizedAlways || status == .authorizedWhenInUse {
+            statusMessage = "Location permission granted"
+        } else if status == .denied || status == .restricted {
+            statusMessage = "Location access is disabled. Change it in Settings."
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        statusMessage = "Location error: \(error.localizedDescription)"
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard isRecording else { return }
+        for location in locations {
+            guard location.horizontalAccuracy >= 0,
+                  location.horizontalAccuracy <= 100,
+                  location.timestamp.timeIntervalSinceNow < 5 else { continue }
+
+            if let previous = previousLocation {
+                let dt = location.timestamp.timeIntervalSince(previous.timestamp)
+                let segment = previous.distance(from: location)
+                if dt > 0 && dt <= 20 {
+                    let impliedSpeed = segment / dt
+                    if impliedSpeed <= 80 {
+                        distanceM += segment
+                    } else {
+                        integrityFlags.append("suspicious_gps_jump")
+                    }
+                }
+            }
+            previousLocation = location
+            currentLocation = location
+            let speed = location.speed >= 0 ? location.speed * 3.6 : 0
+            currentSpeedKmh = speed
+            maxSpeedKmh = max(maxSpeedKmh, speed)
+
+            let quality: Double
+            switch location.horizontalAccuracy {
+            case ...5: quality = 1.0
+            case ...10: quality = 0.95
+            case ...20: quality = 0.85
+            case ...40: quality = 0.65
+            case ...70: quality = 0.45
+            default: quality = 0.2
+            }
+            gpsQualityTotal += quality
+            gpsQualityCount += 1
+            elapsedSeconds = Date().timeIntervalSince(startedAt ?? Date())
+            if !motionManager.isDeviceMotionAvailable {
+                appendGPSOnlySample(location)
+            }
+        }
+    }
+
+    private func appendGPSOnlySample(_ location: CLLocation) {
+        guard let id = activeId else { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        samples.append(TelemetrySample(
+            tripId: id,
+            timestampMs: max(now, (samples.last?.timestampMs ?? 0) + 1),
+            locationTimestampMs: Int64(location.timestamp.timeIntervalSince1970 * 1000),
+            latitude: location.coordinate.latitude,
+            longitude: location.coordinate.longitude,
+            accuracyM: location.horizontalAccuracy,
+            speedKmh: location.speed >= 0 ? location.speed * 3.6 : nil,
+            bearingDeg: location.course >= 0 ? location.course : nil,
+            ax: nil, ay: nil, az: nil, gx: nil, gy: nil, gz: nil,
+            lax: nil, lay: nil, laz: nil, rx: nil, ry: nil, rz: nil, rw: nil,
+            longAcc: nil, latAcc: nil, verticalAcc: nil, jerkLong: nil, jerkLat: nil
+        ))
+        sampleCount = samples.count
+    }
+}
+
+private final class MotionEventDetector {
+    enum Kind { case braking, acceleration, cornering }
+    struct Detection { let kind: Kind; let confidence: Double }
+
+    private var smoothedLong = 0.0
+    private var smoothedLateral = 0.0
+    private var lastTimestamp: Int64?
+    private var candidates: [String: Int64] = [:]
+    private var lastConfirmed: [String: Int64] = [:]
+
+    func reset() {
+        smoothedLong = 0
+        smoothedLateral = 0
+        lastTimestamp = nil
+        candidates.removeAll()
+        lastConfirmed.removeAll()
+    }
+
+    func resetCandidates() {
+        candidates.removeAll()
+    }
+
+    func observe(timestampMs: Int64, longitudinal: Double, lateral: Double, speedKmh: Double, reliable: Bool) -> [Detection] {
+        guard reliable, longitudinal.isFinite, lateral.isFinite,
+              let last = lastTimestamp, timestampMs > last else {
+            lastTimestamp = timestampMs
+            resetCandidates()
+            return []
+        }
+        let dt = timestampMs - last
+        lastTimestamp = timestampMs
+        guard dt <= 500 else { resetCandidates(); return [] }
+        let alpha = 1 - exp(-Double(dt) / 180.0)
+        smoothedLong += alpha * (longitudinal - smoothedLong)
+        smoothedLateral += alpha * (lateral - smoothedLateral)
+
+        var results: [Detection] = []
+        detect("braking", magnitude: -smoothedLong, threshold: 2.5, valid: speedKmh >= 5, kind: .braking, now: timestampMs, into: &results)
+        detect("acceleration", magnitude: smoothedLong, threshold: 2.7, valid: speedKmh >= 5, kind: .acceleration, now: timestampMs, into: &results)
+        detect("cornering", magnitude: abs(smoothedLateral), threshold: 3.5, valid: speedKmh >= 25, kind: .cornering, now: timestampMs, into: &results)
+        return results
+    }
+
+    private func detect(
+        _ key: String, magnitude: Double, threshold: Double, valid: Bool,
+        kind: Kind, now: Int64, into results: inout [Detection]
+    ) {
+        if !valid || magnitude < threshold * 0.7 {
+            candidates.removeValue(forKey: key)
+            return
+        }
+        if magnitude >= threshold && candidates[key] == nil { candidates[key] = now }
+        guard let since = candidates[key], now - since >= 350 else { return }
+        if now - (lastConfirmed[key] ?? Int64.min / 2) >= 8_000 {
+            let confidence = min(0.95, max(0.65, 0.65 + (magnitude - threshold) * 0.08))
+            results.append(Detection(kind: kind, confidence: confidence))
+            lastConfirmed[key] = now
+        }
+        candidates.removeValue(forKey: key)
+    }
+}

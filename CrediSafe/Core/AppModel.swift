@@ -1,0 +1,185 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var isRestoring = true
+    @Published var isBusy = false
+    @Published var accessToken: String?
+    @Published var account: AccountResponse?
+    @Published var trips: [ServerTrip] = []
+    @Published var vehicles: [Vehicle] = []
+    @Published var localTrips: [TripDraft] = []
+    @Published var errorMessage: String?
+    @Published var infoMessage: String?
+    @Published var selectedVehicleId: String?
+    let recorder = LocationRecorder()
+
+    private var accessExpiry: Date = .distantPast
+
+    var isAuthenticated: Bool { accessToken != nil }
+    var verifiedXP: Int { trips.filter { $0.status == "VALIDATED" }.reduce(0) { $0 + ($1.xp ?? 0) } }
+    var verifiedPoints: Int { trips.filter { $0.status == "VALIDATED" }.reduce(0) { $0 + ($1.rewardPoints ?? 0) } }
+    var verifiedTripCount: Int { trips.filter { $0.status == "VALIDATED" }.count }
+
+    func restoreSession() async {
+        defer { isRestoring = false }
+        guard let saved = KeychainStore.load("access"),
+              let expiry = UserDefaults.standard.object(forKey: "credisafe_access_expiry") as? Date else {
+            localTrips = LocalTripStore.shared.all()
+            return
+        }
+        accessToken = saved
+        accessExpiry = expiry
+        do {
+            accessToken = try await validToken()
+            await reloadAccountData()
+            BackgroundSyncScheduler.shared.schedule()
+        } catch {
+            clearSession()
+        }
+    }
+
+    func authenticate(email: String, password: String, name: String?) async {
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        do {
+            let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let request = AuthRequest(
+                deviceId: KeychainStore.deviceId,
+                email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                password: password,
+                name: cleanName?.isEmpty == true ? nil : cleanName
+            )
+            let response: AuthResponse = try await APIClient.shared.post("auth/session", body: request)
+            try persist(response)
+            accessToken = response.accessToken
+            await reloadAccountData()
+            BackgroundSyncScheduler.shared.schedule()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func validToken() async throws -> String {
+        if let accessToken, accessExpiry.timeIntervalSinceNow > 60 { return accessToken }
+        guard let refresh = KeychainStore.load("refresh") else { throw CrediSafeError.notAuthenticated }
+        let response: AuthResponse = try await APIClient.shared.post(
+            "auth/refresh",
+            body: RefreshRequest(deviceId: KeychainStore.deviceId, refreshToken: refresh)
+        )
+        try persist(response)
+        accessToken = response.accessToken
+        return response.accessToken
+    }
+
+    private func persist(_ response: AuthResponse) throws {
+        try KeychainStore.save(response.accessToken, account: "access")
+        if let refresh = response.refreshToken { try KeychainStore.save(refresh, account: "refresh") }
+        let expiry = Date(timeIntervalSinceNow: TimeInterval(response.expiresIn))
+        UserDefaults.standard.set(expiry, forKey: "credisafe_access_expiry")
+        UserDefaults.standard.set(response.userId, forKey: "credisafe_user_id")
+        accessExpiry = expiry
+    }
+
+    func reloadAccountData() async {
+        do {
+            let token = try await validToken()
+            async let accountRequest: AccountResponse = APIClient.shared.get("account/me", token: token)
+            async let tripRequest: [ServerTrip] = APIClient.shared.get(
+                "trips", token: token,
+                query: [URLQueryItem(name: "limit", value: "100"), URLQueryItem(name: "offset", value: "0")]
+            )
+            async let vehicleRequest: [Vehicle] = APIClient.shared.get("vehicles", token: token)
+            let values = try await (accountRequest, tripRequest, vehicleRequest)
+            account = values.0
+            trips = values.1
+            vehicles = values.2
+            selectedVehicleId = vehicles.first(where: { $0.isPrimary })?.id ?? vehicles.first?.id
+            localTrips = LocalTripStore.shared.all()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func startJourney() {
+        errorMessage = nil
+        do {
+            try recorder.start()
+            selectedVehicleId = selectedVehicleId ?? vehicles.first(where: { $0.isPrimary })?.id
+            infoMessage = "Journey recording started. Mount your phone safely and do not interact while driving."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func finishJourney() async {
+        guard let draft = recorder.stop(vehicleId: selectedVehicleId) else { return }
+        do {
+            try LocalTripStore.shared.save(draft)
+            localTrips = LocalTripStore.shared.all()
+            infoMessage = "Journey saved locally. Server verification is pending."
+            let token = try await validToken()
+            let outcomes = await SyncEngine.syncPending(token: token)
+            localTrips = LocalTripStore.shared.all()
+            if outcomes[draft.id] == "SYNCED" || outcomes[draft.id] == "SERVER_REJECTED" {
+                await reloadAccountData()
+            } else {
+                infoMessage = "Journey is safely stored on this iPhone and will be retried."
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func retrySync() async {
+        do {
+            let token = try await validToken()
+            _ = await SyncEngine.syncPending(token: token)
+            localTrips = LocalTripStore.shared.all()
+            await reloadAccountData()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func addVehicle(make: String, model: String, registration: String, type: String) async {
+        do {
+            let token = try await validToken()
+            let payload = VehicleUpsert(
+                id: UUID().uuidString.lowercased(),
+                make: make,
+                model: model,
+                registrationNumber: registration.isEmpty ? nil : registration,
+                vehicleType: type,
+                isPrimary: vehicles.isEmpty
+            )
+            let _: Vehicle = try await APIClient.shared.post("vehicles", body: payload, token: token)
+            await reloadAccountData()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func logout() async {
+        if let refresh = KeychainStore.load("refresh") {
+            let body = RefreshRequest(deviceId: KeychainStore.deviceId, refreshToken: refresh)
+            let _: EmptyResponse? = try? await APIClient.shared.post("auth/logout", body: body)
+        }
+        clearSession()
+    }
+
+    private func clearSession() {
+        KeychainStore.deleteAll()
+        UserDefaults.standard.removeObject(forKey: "credisafe_access_expiry")
+        UserDefaults.standard.removeObject(forKey: "credisafe_user_id")
+        accessToken = nil
+        account = nil
+        trips = []
+        vehicles = []
+        selectedVehicleId = nil
+        localTrips = LocalTripStore.shared.all()
+    }
+}
