@@ -41,8 +41,15 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = 2
         locationManager.pausesLocationUpdatesAutomatically = false
+        #if targetEnvironment(simulator)
+        // Simulator-hosted unit tests do not exercise lock-screen location
+        // delivery. Enabling background location without the device runtime's
+        // authorization/bundle configuration triggers a CoreLocation assertion.
+        locationManager.allowsBackgroundLocationUpdates = false
+        #else
         locationManager.allowsBackgroundLocationUpdates = true
         locationManager.showsBackgroundLocationIndicator = true
+        #endif
     }
 
     func start(userId: String?) throws {
