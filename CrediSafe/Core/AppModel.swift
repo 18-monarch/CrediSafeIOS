@@ -367,6 +367,10 @@ final class AppModel: ObservableObject {
             errorMessage = "Finish the active journey before deleting this account. No evidence has been removed."
             return false
         }
+        guard let userId = currentUserId, !userId.isEmpty else {
+            errorMessage = CrediSafeError.notAuthenticated.localizedDescription
+            return false
+        }
         do {
             let token = try await validToken()
             let request = DeleteAccountRequest(
@@ -378,7 +382,7 @@ final class AppModel: ObservableObject {
                 body: request,
                 token: token
             )
-            guard response.deleted, let userId = currentUserId else {
+            guard response.deleted else {
                 throw CrediSafeError.server("The server did not confirm account deletion.")
             }
 
@@ -406,6 +410,10 @@ final class AppModel: ObservableObject {
     }
 
     func logout() async {
+        guard !recorder.isRecording else {
+            errorMessage = "Finish the active journey before signing out. Its evidence remains bound to this account."
+            return
+        }
         if let refresh = KeychainStore.load("refresh") {
             let body = RefreshRequest(deviceId: KeychainStore.deviceId, refreshToken: refresh)
             let _: EmptyResponse? = try? await APIClient.shared.post("auth/logout", body: body)
