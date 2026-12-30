@@ -36,9 +36,9 @@ This repository contains the native iOS application, built with Swift and SwiftU
 
 The existing API base URL is https://credisafeandroid.onrender.com/v1/.
 
-The app reuses existing account sessions, account details, vehicles, trip metadata, event, telemetry chunk, trip completion, and trip history endpoints. It preserves stable trip IDs and chunk indexes. The server remains the only authority for eligibility, safety decisions, XP, and reward points.
+The app reuses the existing account session, account details, vehicle, trip metadata, event, telemetry-chunk, and trip-history endpoints. It preserves stable trip IDs and chunk indexes. The server remains the only authority for eligibility, safety decisions, XP, and reward points. The iOS client deliberately does not call the trip-completion endpoint while iOS validation is disabled; uploaded evidence remains `SERVER_PENDING`.
 
-The current backend signs mobile tokens for the Android audience. This iOS client deliberately uses the current authentication contract for the initial integration. Before a wider rollout, the backend audience should be generalized compatibly while continuing to accept existing Android sessions.
+The iOS client declares `platform: "IOS"` at sign-in. The paired backend change in [CrediSafeAndroid PR #39](https://github.com/18-monarch/CrediSafeAndroid/pull/39) persists the platform on the refresh-session row, signs iOS access tokens for the `credisafe-mobile` audience, and continues to issue and accept the legacy `credisafe-android` audience for Android. Authenticated requests compare the token claim with the durable session platform. This backend change is still an open draft and is not deployed to the production API; the iOS client's `/health` readiness check fails closed until the additive migration and compatible backend are live.
 
 ## Build on macOS
 
