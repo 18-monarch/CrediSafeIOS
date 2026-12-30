@@ -337,21 +337,26 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func addVehicle(make: String, model: String, registration: String, type: String) async {
+    @discardableResult
+    func addVehicle(make: String, model: String, registration: String, type: String) async -> Bool {
         do {
             let token = try await validToken()
             let payload = VehicleUpsert(
                 id: UUID().uuidString.lowercased(),
-                make: make,
-                model: model,
-                registrationNumber: registration.isEmpty ? nil : registration,
+                make: make.trimmingCharacters(in: .whitespacesAndNewlines),
+                model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                registrationNumber: registration.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? nil
+                    : registration.trimmingCharacters(in: .whitespacesAndNewlines),
                 vehicleType: type,
                 isPrimary: vehicles.isEmpty
             )
             let _: Vehicle = try await APIClient.shared.post("vehicles", body: payload, token: token)
             await reloadAccountData()
+            return true
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
