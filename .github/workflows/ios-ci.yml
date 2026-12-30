@@ -40,6 +40,11 @@ jobs:
           test "$(sips -g pixelWidth "$icon" | awk '/pixelWidth/ {print $2}')" = "1024"
           test "$(sips -g pixelHeight "$icon" | awk '/pixelHeight/ {print $2}')" = "1024"
           file "$icon"
+          file "$icon" | grep -E '8-bit/color RGB(,| )'
+          if file "$icon" | grep -q 'RGBA'; then
+            echo "App Store icon must not contain an alpha channel." >&2
+            exit 1
+          fi
 
       - name: Install XcodeGen (pinned release)
         env:
