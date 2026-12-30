@@ -78,7 +78,7 @@ jobs:
 
       - name: Run unit tests
         run: |
-          UDID="$(xcrun simctl list devices available | sed -nE 's/.*iPhone.*\\(([A-F0-9-]{36})\\).*/\\1/p' | head -n 1)"
+          UDID="$(xcrun simctl list devices available | sed -nE 's/.*iPhone.*\(([A-F0-9-]{36})\).*/\1/p' | head -n 1)"
           test -n "$UDID"
           xcodebuild test \
             -project CrediSafe.xcodeproj \
