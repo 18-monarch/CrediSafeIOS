@@ -99,10 +99,13 @@ struct AccountView: View {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("Save") {
                                 Task {
-                                    await model.addVehicle(
-                                        make: make, model: vehicleModel,
-                                        registration: registration, type: vehicleType
+                                    let saved = await model.addVehicle(
+                                        make: make,
+                                        model: vehicleModel,
+                                        registration: registration,
+                                        type: vehicleType
                                     )
+                                    guard saved else { return }
                                     make = ""
                                     vehicleModel = ""
                                     registration = ""
