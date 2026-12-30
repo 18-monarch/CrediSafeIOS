@@ -8,18 +8,24 @@ let size = 1024
 let outputURL = URL(fileURLWithPath: "CrediSafe/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
 
 // The App Store's large iOS icon must be fully opaque and should not
-// carry an alpha channel. Draw into an explicit 24-bit RGB Quartz bitmap.
-guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-      let context = CGContext(
-        data: nil,
-        width: size,
-        height: size,
-        bitsPerComponent: 8,
-        bytesPerRow: size * 3,
-        space: colorSpace,
-        bitmapInfo: CGImageAlphaInfo.none.rawValue
-      ) else {
-    fatalError("Unable to create opaque 24-bit RGB icon context")
+// carry an alpha channel. Use the supported 32-bit RGBX format, where the
+// final byte is padding rather than an alpha component.
+guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+    fatalError("Unable to create sRGB color space")
+}
+let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(
+    CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+)
+guard let context = CGContext(
+    data: nil,
+    width: size,
+    height: size,
+    bitsPerComponent: 8,
+    bytesPerRow: size * 4,
+    space: colorSpace,
+    bitmapInfo: bitmapInfo
+) else {
+    fatalError("Unable to create opaque RGBX icon context")
 }
 
 func color(_ hex: UInt32) -> CGColor {
@@ -114,13 +120,14 @@ context.setFillColor(color(0xD9A441))
 context.fillPath()
 
 guard let image = context.makeImage(),
+      image.alphaInfo == .noneSkipLast || image.alphaInfo == .none,
       let destination = CGImageDestinationCreateWithURL(
         outputURL as CFURL,
         "public.png" as CFString,
         1,
         nil
       ) else {
-    fatalError("Unable to create opaque app icon PNG")
+    fatalError("Unable to create app icon PNG without an alpha component")
 }
 CGImageDestinationAddImage(destination, image, nil)
 guard CGImageDestinationFinalize(destination) else {
