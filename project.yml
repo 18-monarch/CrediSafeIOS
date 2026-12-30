@@ -28,6 +28,9 @@ targets:
         UIBackgroundModes:
           - location
           - processing
+        NSLocationWhenInUseUsageDescription: "CrediSafe uses your location only while you record a journey to measure the route and preserve timestamped GPS evidence for server verification. You control when recording starts and stops."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "When you start a journey, CrediSafe continues collecting location updates while the app is in the background so your route is not interrupted when you lock your iPhone. Recording stops when you end the journey."
+        NSMotionUsageDescription: "CrediSafe uses motion sensors during an active journey to understand vehicle movement and provide evidence for server-side journey validation."
     preBuildScripts:
       - name: Generate CrediSafe App Icon
         script: |
