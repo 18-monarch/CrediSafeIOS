@@ -7,23 +7,25 @@ import Foundation
 let size = 1024
 let outputURL = URL(fileURLWithPath: "CrediSafe/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
 
-guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
-    fatalError("Unable to create sRGB color space")
+// The App Store's large iOS icon must be fully opaque and should not
+// carry an alpha channel. Draw into an explicit 24-bit RGB bitmap.
+guard let bitmap = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: size,
+    pixelsHigh: size,
+    bitsPerSample: 8,
+    samplesPerPixel: 3,
+    hasAlpha: false,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+), let graphicsContext = NSGraphicsContext(bitmapImageRep: bitmap) else {
+    fatalError("Unable to create opaque RGB icon bitmap")
 }
-let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(
-    CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-)
-guard let context = CGContext(
-    data: nil,
-    width: size,
-    height: size,
-    bitsPerComponent: 8,
-    bytesPerRow: size * 4,
-    space: colorSpace,
-    bitmapInfo: bitmapInfo.rawValue
-) else {
-    fatalError("Unable to create icon drawing context")
-}
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = graphicsContext
+let context = graphicsContext.cgContext
 
 func color(_ hex: UInt32) -> CGColor {
     CGColor(
@@ -116,12 +118,11 @@ context.addPath(star)
 context.setFillColor(color(0xD9A441))
 context.fillPath()
 
-guard let cgImage = context.makeImage() else {
-    fatalError("Unable to render app icon")
-}
-let bitmap = NSBitmapImageRep(cgImage: cgImage)
+graphicsContext.flushGraphics()
+NSGraphicsContext.current = nil
+NSGraphicsContext.restoreGraphicsState()
 guard let pngData = bitmap.representation(using: .png, properties: [:]) else {
-    fatalError("Unable to encode app icon as PNG")
+    fatalError("Unable to encode opaque RGB app icon as PNG")
 }
 try FileManager.default.createDirectory(
     at: outputURL.deletingLastPathComponent(),
