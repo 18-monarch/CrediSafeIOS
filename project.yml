@@ -22,6 +22,17 @@ targets:
       - path: CrediSafe
     info:
       path: Config/Info.plist
+      properties:
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.credisafe.ios.sync
+        UIBackgroundModes:
+          - location
+          - processing
+    preBuildScripts:
+      - name: Generate CrediSafe App Icon
+        script: |
+          set -euo pipefail
+          swift "$SRCROOT/scripts/generate_app_icon.swift"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.credisafe.ios
