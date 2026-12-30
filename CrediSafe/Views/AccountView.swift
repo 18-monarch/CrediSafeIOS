@@ -58,9 +58,15 @@ struct AccountView: View {
                     Button("Retry pending synchronization") {
                         Task { await model.retrySync() }
                     }
+                    if model.recorder.isRecording {
+                        Text("Finish the active journey before signing out so its evidence stays associated with this account.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     Button("Sign out", role: .destructive) {
                         Task { await model.logout() }
                     }
+                    .disabled(model.recorder.isRecording)
                 }
             }
             .navigationTitle("Account")
