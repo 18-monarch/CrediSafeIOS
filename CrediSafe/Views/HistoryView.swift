@@ -6,28 +6,44 @@ struct HistoryView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Server-verified history") {
+                Section("Server journey records") {
                     if model.trips.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("No verified journeys yet", systemImage: "car.side").font(.headline)
-                            Text("Server-confirmed journeys will appear here after synchronization.")
+                            Label("No server journey records yet", systemImage: "car.side").font(.headline)
+                            Text("Uploaded journeys appear here with their actual server status. Only VALIDATED journeys earn confirmed XP or reward points.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 8)
                     } else {
                         ForEach(model.trips) { trip in
+                            let isVerified = trip.status.uppercased() == "VALIDATED"
+                            let statusLabel: String = {
+                                switch trip.status.uppercased() {
+                                case "VALIDATED": return "SERVER VERIFIED"
+                                case "REJECTED": return "REJECTED BY SERVER"
+                                case "COMPLETED", "PENDING", "SERVER_PENDING": return "AWAITING VERIFICATION"
+                                default: return trip.status.replacingOccurrences(of: "_", with: " ")
+                                }
+                            }()
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text(trip.status).font(.caption.bold())
-                                        .foregroundStyle(trip.status == "VALIDATED" ? .green : .secondary)
+                                    Text(statusLabel).font(.caption.bold())
+                                        .foregroundStyle(isVerified ? .green : .secondary)
                                     Spacer()
-                                    Text("\(trip.xp ?? 0) XP").font(.subheadline.bold())
+                                    if isVerified {
+                                        Text("\(trip.xp ?? 0) XP · \(trip.rewardPoints ?? 0) points")
+                                            .font(.subheadline.bold())
+                                    } else {
+                                        Text("No XP or points awarded")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                                 Text(DateParser.date(trip.startedAt)).font(.headline)
                                 HStack {
                                     Text(String(format: "%.2f km", (trip.distanceM ?? 0) / 1_000))
                                     Text("·")
-                                    Text("\(trip.rewardPoints ?? 0) points")
+                                    Text("\(Int((trip.durationMs ?? 0) / 1_000)) sec")
                                     Text("·")
                                     Text(trip.tripClassification ?? "—")
                                 }
@@ -61,6 +77,11 @@ struct HistoryView: View {
                                     Label("Kept on this iPhone · not replayed", systemImage: "lock.shield")
                                         .font(.caption)
                                         .foregroundStyle(.orange)
+                                }
+                                if trip.syncState == "SERVER_PENDING" {
+                                    Label("Uploaded · awaiting iOS verification · no rewards", systemImage: "clock.badge.exclamationmark")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
                                 if let error = trip.lastSyncError {
                                     Text(error).font(.caption).foregroundStyle(.secondary)
