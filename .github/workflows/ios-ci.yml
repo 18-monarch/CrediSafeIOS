@@ -30,6 +30,18 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Generate and validate App Store icon
+        run: |
+          set -euo pipefail
+          swift scripts/generate_app_icon.swift
+          icon="CrediSafe/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+          test -s "$icon"
+          sips -g pixelWidth -g pixelHeight "$icon"
+          test "$(sips -g pixelWidth "$icon" | awk '/pixelWidth/ {print $2}')" = "1024"
+          test "$(sips -g pixelHeight "$icon" | awk '/pixelHeight/ {print $2}')" = "1024"
+          plutil -lint -s "$icon" >/dev/null 2>&1 || true
+          file "$icon"
+
       - name: Install XcodeGen (pinned release)
         env:
           XCODEGEN_VERSION: "2.49.1"
@@ -67,7 +79,7 @@ jobs:
 
       - name: Run unit tests
         run: |
-          UDID="$(xcrun simctl list devices available | sed -nE 's/.*iPhone.*\(([A-F0-9-]{36})\).*/\1/p' | head -n 1)"
+          UDID="$(xcrun simctl list devices available | sed -nE 's/.*iPhone.*\\(([A-F0-9-]{36})\\).*/\\1/p' | head -n 1)"
           test -n "$UDID"
           xcodebuild test \
             -project CrediSafe.xcodeproj \
@@ -86,12 +98,13 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath "$archive_path" \
             CODE_SIGNING_ALLOWED=NO
-          test -d "$archive_path/Products/Applications/CrediSafe.app"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
-            "$archive_path/Products/Applications/CrediSafe.app/Info.plist"
-          privacy_manifest="$archive_path/Products/Applications/CrediSafe.app/PrivacyInfo.xcprivacy"
+          app="$archive_path/Products/Applications/CrediSafe.app"
+          test -d "$app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :BGTaskSchedulerPermittedIdentifiers:0' "$app/Info.plist" | grep -Fx 'com.credisafe.ios.sync'
+          /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$app/Info.plist" | grep -Fx 'location'
+          /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:1' "$app/Info.plist" | grep -Fx 'processing'
+          privacy_manifest="$app/PrivacyInfo.xcprivacy"
           test -f "$privacy_manifest"
           plutil -lint "$privacy_manifest"
           /usr/libexec/PlistBuddy -c 'Print :NSPrivacyCollectedDataTypes' "$privacy_manifest"
-
-
