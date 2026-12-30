@@ -1,6 +1,6 @@
-import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 
 // Generates the CrediSafe App Store icon deterministically on macOS.
 // The asset catalog requires a valid, opaque 1024 × 1024 PNG.
@@ -8,24 +8,19 @@ let size = 1024
 let outputURL = URL(fileURLWithPath: "CrediSafe/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
 
 // The App Store's large iOS icon must be fully opaque and should not
-// carry an alpha channel. Draw into an explicit 24-bit RGB bitmap.
-guard let bitmap = NSBitmapImageRep(
-    bitmapDataPlanes: nil,
-    pixelsWide: size,
-    pixelsHigh: size,
-    bitsPerSample: 8,
-    samplesPerPixel: 3,
-    hasAlpha: false,
-    isPlanar: false,
-    colorSpaceName: .deviceRGB,
-    bytesPerRow: 0,
-    bitsPerPixel: 0
-), let graphicsContext = NSGraphicsContext(bitmapImageRep: bitmap) else {
-    fatalError("Unable to create opaque RGB icon bitmap")
+// carry an alpha channel. Draw into an explicit 24-bit RGB Quartz bitmap.
+guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+      let context = CGContext(
+        data: nil,
+        width: size,
+        height: size,
+        bitsPerComponent: 8,
+        bytesPerRow: size * 3,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.none.rawValue
+      ) else {
+    fatalError("Unable to create opaque 24-bit RGB icon context")
 }
-NSGraphicsContext.saveGraphicsState()
-NSGraphicsContext.current = graphicsContext
-let context = graphicsContext.cgContext
 
 func color(_ hex: UInt32) -> CGColor {
     CGColor(
@@ -118,15 +113,19 @@ context.addPath(star)
 context.setFillColor(color(0xD9A441))
 context.fillPath()
 
-graphicsContext.flushGraphics()
-NSGraphicsContext.current = nil
-NSGraphicsContext.restoreGraphicsState()
-guard let pngData = bitmap.representation(using: .png, properties: [:]) else {
-    fatalError("Unable to encode opaque RGB app icon as PNG")
+guard let image = context.makeImage(),
+      let destination = CGImageDestinationCreateWithURL(
+        outputURL as CFURL,
+        "public.png" as CFString,
+        1,
+        nil
+      ) else {
+    fatalError("Unable to create opaque app icon PNG")
 }
-try FileManager.default.createDirectory(
-    at: outputURL.deletingLastPathComponent(),
-    withIntermediateDirectories: true
-)
-try pngData.write(to: outputURL, options: .atomic)
-print("Generated \(outputURL.path) (\(pngData.count) bytes, 1024 × 1024)")
+CGImageDestinationAddImage(destination, image, nil)
+guard CGImageDestinationFinalize(destination) else {
+    fatalError("Unable to finalize opaque app icon PNG")
+}
+let attributes = try FileManager.default.attributesOfItem(atPath: outputURL.path)
+let byteCount = attributes[.size] as? Int ?? 0
+print("Generated \(outputURL.path) (\(byteCount) bytes, 1024 × 1024 RGB)")
