@@ -32,7 +32,7 @@ targets:
       - name: Generate CrediSafe App Icon
         script: |
           set -euo pipefail
-          swift "$SRCROOT/scripts/generate_app_icon.swift"
+          env -u SDKROOT /usr/bin/swift "$SRCROOT/scripts/generate_app_icon.swift"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.credisafe.ios
