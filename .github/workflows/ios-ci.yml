@@ -39,7 +39,6 @@ jobs:
           sips -g pixelWidth -g pixelHeight "$icon"
           test "$(sips -g pixelWidth "$icon" | awk '/pixelWidth/ {print $2}')" = "1024"
           test "$(sips -g pixelHeight "$icon" | awk '/pixelHeight/ {print $2}')" = "1024"
-          plutil -lint -s "$icon" >/dev/null 2>&1 || true
           file "$icon"
 
       - name: Install XcodeGen (pinned release)
