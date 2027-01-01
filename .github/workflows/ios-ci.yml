@@ -70,10 +70,12 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
-      - name: Validate project and schemes
+      - name: Validate project and environment routing
         run: |
           set -euo pipefail
           xcodebuild -list -project CrediSafe.xcodeproj
+          xcodebuild -showBuildSettings -project CrediSafe.xcodeproj -scheme CrediSafe-Beta -configuration Beta-Test \
+            | grep -F 'CREDISAFE_API_BASE_URL = https://credisafe-ios-staging.onrender.com/v1/'
           xcodebuild -showBuildSettings -project CrediSafe.xcodeproj -scheme CrediSafe-Beta -configuration Beta \
             | grep -F 'CREDISAFE_API_BASE_URL = https://credisafe-ios-staging.onrender.com/v1/'
           xcodebuild -showBuildSettings -project CrediSafe.xcodeproj -scheme CrediSafe -configuration Release \
@@ -98,14 +100,14 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:1' "$app_path/Info.plist" | grep -Fx 'processing'
           /usr/libexec/PlistBuddy -c 'Print :NSLocationAlwaysAndWhenInUseUsageDescription' "$app_path/Info.plist" >/dev/null
 
-      - name: Run Beta-configuration unit tests
+      - name: Run Beta-Test unit tests
         run: |
           UDID="$(xcrun simctl list devices available | sed -nE 's/.*iPhone.*\(([A-F0-9-]{36})\).*/\1/p' | head -n 1)"
           test -n "$UDID"
           xcodebuild test \
             -project CrediSafe.xcodeproj \
             -scheme CrediSafe-Beta \
-            -configuration Beta \
+            -configuration Beta-Test \
             -destination "platform=iOS Simulator,id=$UDID" \
             CODE_SIGNING_ALLOWED=NO
 
