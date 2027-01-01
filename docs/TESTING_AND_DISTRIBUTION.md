@@ -4,8 +4,9 @@
 
 The XcodeGen project defines isolated API targets:
 
-- `Debug`: staging API only.
-- `Beta`: staging API only; this is the TestFlight beta candidate configuration.
+- `Debug`: staging API only for ordinary development.
+- `Beta-Test`: staging API only, with Swift testability enabled for XCTest.
+- `Beta`: optimized staging API configuration; this is the TestFlight beta candidate archive configuration.
 - `Release`: production API only; reserve for a production-approved App Store candidate.
 
 The staging API URL is reserved as `https://credisafe-ios-staging.onrender.com/v1/`. Do not expose a public staging API against the current staging Neon branch until its production-derived user and journey data have been sanitized or replaced with synthetic fixtures. Do not point a TestFlight candidate at production while iOS platform migration and real-device acceptance are incomplete.
@@ -18,7 +19,7 @@ CI verifies the API URL embedded in the Beta archive and uploads an unsigned `.x
 - [ ] Install XcodeGen using brew install xcodegen.
 - [ ] Run scripts/bootstrap.sh.
 - [ ] Generate the project with `xcodegen generate --spec project.yml`.
-- [ ] Run Debug simulator build and Beta simulator tests.
+- [ ] Run Debug simulator build and `Beta-Test` simulator XCTest.
 - [ ] Select an Apple Development team and a unique bundle identifier for device development.
 - [ ] Build and launch on a physical iPhone.
 
