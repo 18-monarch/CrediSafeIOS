@@ -4,6 +4,10 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
+configs:
+  Debug: debug
+  Beta: release
+  Release: release
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -13,7 +17,14 @@ settings:
     ENABLE_PREVIEWS: "YES"
     SUPPORTS_MACCATALYST: "NO"
     GENERATE_INFOPLIST_FILE: "NO"
-    CREDISAFE_API_BASE_URL: "https://credisafeandroid.onrender.com/v1/"
+  configs:
+    # Development and TestFlight builds must never point at production.
+    Debug:
+      CREDISAFE_API_BASE_URL: "https://credisafe-ios-staging.onrender.com/v1/"
+    Beta:
+      CREDISAFE_API_BASE_URL: "https://credisafe-ios-staging.onrender.com/v1/"
+    Release:
+      CREDISAFE_API_BASE_URL: "https://credisafeandroid.onrender.com/v1/"
 targets:
   CrediSafe:
     type: application
@@ -69,3 +80,20 @@ schemes:
     test:
       targets:
         - CrediSafeTests
+    run:
+      config: Debug
+    archive:
+      config: Release
+  CrediSafe-Beta:
+    build:
+      targets:
+        CrediSafe: all
+        CrediSafeTests: [test]
+    test:
+      config: Beta
+      targets:
+        - CrediSafeTests
+    run:
+      config: Beta
+    archive:
+      config: Beta
