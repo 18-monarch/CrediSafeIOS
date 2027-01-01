@@ -70,14 +70,21 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
-      - name: Validate project
-        run: xcodebuild -list -project CrediSafe.xcodeproj
+      - name: Validate project and schemes
+        run: |
+          set -euo pipefail
+          xcodebuild -list -project CrediSafe.xcodeproj
+          xcodebuild -showBuildSettings -project CrediSafe.xcodeproj -scheme CrediSafe-Beta -configuration Beta \
+            | grep -F 'CREDISAFE_API_BASE_URL = https://credisafe-ios-staging.onrender.com/v1/'
+          xcodebuild -showBuildSettings -project CrediSafe.xcodeproj -scheme CrediSafe -configuration Release \
+            | grep -F 'CREDISAFE_API_BASE_URL = https://credisafeandroid.onrender.com/v1/'
 
       - name: Build for iOS Simulator
         run: |
           xcodebuild build \
             -project CrediSafe.xcodeproj \
             -scheme CrediSafe \
+            -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO
 
@@ -91,30 +98,32 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:1' "$app_path/Info.plist" | grep -Fx 'processing'
           /usr/libexec/PlistBuddy -c 'Print :NSLocationAlwaysAndWhenInUseUsageDescription' "$app_path/Info.plist" >/dev/null
 
-      - name: Run unit tests
+      - name: Run Beta-configuration unit tests
         run: |
           UDID="$(xcrun simctl list devices available | sed -nE 's/.*iPhone.*\(([A-F0-9-]{36})\).*/\1/p' | head -n 1)"
           test -n "$UDID"
           xcodebuild test \
             -project CrediSafe.xcodeproj \
-            -scheme CrediSafe \
+            -scheme CrediSafe-Beta \
+            -configuration Beta \
             -destination "platform=iOS Simulator,id=$UDID" \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Build unsigned Release archive for physical iOS devices
+      - name: Build unsigned TestFlight-targeted Beta archive
         run: |
           set -euo pipefail
-          archive_path="$RUNNER_TEMP/CrediSafe-Release.xcarchive"
+          archive_path="$RUNNER_TEMP/CrediSafe-iOS-Beta-1.0.0.xcarchive"
           xcodebuild archive \
             -project CrediSafe.xcodeproj \
-            -scheme CrediSafe \
-            -configuration Release \
+            -scheme CrediSafe-Beta \
+            -configuration Beta \
             -destination 'generic/platform=iOS' \
             -archivePath "$archive_path" \
             CODE_SIGNING_ALLOWED=NO
           app="$archive_path/Products/Applications/CrediSafe.app"
           test -d "$app"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist" | grep -Fx 'com.credisafe.ios'
+          /usr/libexec/PlistBuddy -c 'Print :CrediSafeAPIBaseURL' "$app/Info.plist" | grep -Fx 'https://credisafe-ios-staging.onrender.com/v1/'
           /usr/libexec/PlistBuddy -c 'Print :BGTaskSchedulerPermittedIdentifiers:0' "$app/Info.plist" | grep -Fx 'com.credisafe.ios.sync'
           /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$app/Info.plist" | grep -Fx 'location'
           /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:1' "$app/Info.plist" | grep -Fx 'processing'
@@ -122,3 +131,11 @@ jobs:
           test -f "$privacy_manifest"
           plutil -lint "$privacy_manifest"
           /usr/libexec/PlistBuddy -c 'Print :NSPrivacyCollectedDataTypes' "$privacy_manifest"
+
+      - name: Upload unsigned Beta archive for release signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrediSafe-iOS-Beta-1.0.0-unsigned-xcarchive
+          path: ${{ runner.temp }}/CrediSafe-iOS-Beta-1.0.0.xcarchive
+          if-no-files-found: error
+          retention-days: 14
