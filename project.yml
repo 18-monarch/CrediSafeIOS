@@ -37,6 +37,9 @@ targets:
     info:
       path: Config/Info.plist
       properties:
+        # Explicitly embed the selected environment URL in the built app.
+        # APIClient reads this key at runtime; CI verifies Beta cannot fall back to production.
+        CrediSafeAPIBaseURL: "$(CREDISAFE_API_BASE_URL)"
         BGTaskSchedulerPermittedIdentifiers:
           - com.credisafe.ios.sync
         UIBackgroundModes:
