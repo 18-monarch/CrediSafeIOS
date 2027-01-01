@@ -6,6 +6,7 @@ options:
   createIntermediateGroups: true
 configs:
   Debug: debug
+  Beta-Test: debug
   Beta: release
   Release: release
 settings:
@@ -18,8 +19,10 @@ settings:
     SUPPORTS_MACCATALYST: "NO"
     GENERATE_INFOPLIST_FILE: "NO"
   configs:
-    # Development and TestFlight builds must never point at production.
+    # Development and TestFlight beta builds must never point at production.
     Debug:
+      CREDISAFE_API_BASE_URL: "https://credisafe-ios-staging.onrender.com/v1/"
+    Beta-Test:
       CREDISAFE_API_BASE_URL: "https://credisafe-ios-staging.onrender.com/v1/"
     Beta:
       CREDISAFE_API_BASE_URL: "https://credisafe-ios-staging.onrender.com/v1/"
@@ -58,6 +61,9 @@ targets:
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_BITCODE: "NO"
+      configs:
+        Beta-Test:
+          ENABLE_TESTABILITY: "YES"
   CrediSafeTests:
     type: bundle.unit-test
     platform: iOS
@@ -90,7 +96,7 @@ schemes:
         CrediSafe: all
         CrediSafeTests: [test]
     test:
-      config: Beta
+      config: Beta-Test
       targets:
         - CrediSafeTests
     run:
