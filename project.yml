@@ -4,6 +4,11 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
+configs:
+  Debug: debug
+  Beta-Test: debug
+  Beta: release
+  Release: release
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -13,6 +18,16 @@ settings:
     ENABLE_PREVIEWS: "YES"
     SUPPORTS_MACCATALYST: "NO"
     GENERATE_INFOPLIST_FILE: "NO"
+  configs:
+    # Development and TestFlight beta builds must never point at production.
+    Debug:
+      CREDISAFE_API_BASE_URL: "https://credisafe-ios-staging.onrender.com/v1/"
+    Beta-Test:
+      CREDISAFE_API_BASE_URL: "https://credisafe-ios-staging.onrender.com/v1/"
+    Beta:
+      CREDISAFE_API_BASE_URL: "https://credisafe-ios-staging.onrender.com/v1/"
+    Release:
+      CREDISAFE_API_BASE_URL: "https://credisafeandroid.onrender.com/v1/"
 targets:
   CrediSafe:
     type: application
@@ -21,9 +36,27 @@ targets:
       - path: CrediSafe
     info:
       path: Config/Info.plist
+      properties:
+        # Explicitly embed the selected environment URL in the built app.
+        # APIClient reads this key at runtime; CI verifies Beta cannot fall back to production.
+        CrediSafeAPIBaseURL: "$(CREDISAFE_API_BASE_URL)"
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.credisafe.ios.sync
+        UIBackgroundModes:
+          - location
+          - processing
+        NSLocationWhenInUseUsageDescription: "CrediSafe uses your location only while you record a journey to measure the route and preserve timestamped GPS evidence for server verification. You control when recording starts and stops."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "When you start a journey, CrediSafe continues collecting location updates while the app is in the background so your route is not interrupted when you lock your iPhone. Recording stops when you end the journey."
+        NSMotionUsageDescription: "CrediSafe uses motion sensors during an active journey to understand vehicle movement and provide evidence for server-side journey validation."
+    preBuildScripts:
+      - name: Generate CrediSafe App Icon
+        script: |
+          set -euo pipefail
+          env -u SDKROOT /usr/bin/swift "$SRCROOT/scripts/generate_app_icon.swift"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.credisafe.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_NAME: CrediSafe
         INFOPLIST_KEY_CFBundleDisplayName: CrediSafe
         CODE_SIGN_STYLE: Automatic
@@ -31,6 +64,9 @@ targets:
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_BITCODE: "NO"
+      configs:
+        Beta-Test:
+          ENABLE_TESTABILITY: "YES"
   CrediSafeTests:
     type: bundle.unit-test
     platform: iOS
@@ -53,3 +89,20 @@ schemes:
     test:
       targets:
         - CrediSafeTests
+    run:
+      config: Debug
+    archive:
+      config: Release
+  CrediSafe-Beta:
+    build:
+      targets:
+        CrediSafe: all
+        CrediSafeTests: [test]
+    test:
+      config: Beta-Test
+      targets:
+        - CrediSafeTests
+    run:
+      config: Beta
+    archive:
+      config: Beta

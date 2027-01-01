@@ -41,8 +41,15 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = 2
         locationManager.pausesLocationUpdatesAutomatically = false
+        #if targetEnvironment(simulator)
+        // Simulator-hosted unit tests do not exercise lock-screen location
+        // delivery. Enabling background location without the device runtime's
+        // authorization/bundle configuration triggers a CoreLocation assertion.
+        locationManager.allowsBackgroundLocationUpdates = false
+        #else
         locationManager.allowsBackgroundLocationUpdates = true
         locationManager.showsBackgroundLocationIndicator = true
+        #endif
     }
 
     func start(userId: String?) throws {
@@ -119,9 +126,10 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             mobilityConfidence: mobilityConfidence
         )
 
-        let draft = TripDraft(
+        var draft = TripDraft(
             id: id,
             userId: activeUserId,
+            sourcePlatform: "IOS",
             startedAt: Int64(start.timeIntervalSince1970 * 1000),
             endedAt: Int64(end.timeIntervalSince1970 * 1000),
             distanceM: distanceM,
@@ -148,12 +156,18 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
                 ? "Journey saved on this iPhone · awaiting server verification"
                 : "Journey retained on this iPhone · not sent for rewards"
         } catch {
+            let persistenceError = "Final local save failed: \(error.localizedDescription)"
+            // Fail closed: AppModel must not upload an in-memory PENDING draft
+            // when its final durable SQLite commit failed. Keep the last
+            // checkpointed evidence locally and expose the interrupted state.
+            draft.syncState = "INTERRUPTED"
+            draft.lastSyncError = persistenceError
             LocalTripStore.shared.updateState(
                 id: id,
                 state: "INTERRUPTED",
-                error: "Final local save failed: \(error.localizedDescription)"
+                error: persistenceError
             )
-            statusMessage = "Local evidence save failed. This journey is not eligible for upload."
+            statusMessage = "Local evidence save failed. This journey was retained as interrupted and will not be uploaded."
         }
 
         activeId = nil
@@ -195,6 +209,7 @@ final class LocationRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         return TripDraft(
             id: activeId ?? UUID().uuidString.lowercased(),
             userId: activeUserId,
+            sourcePlatform: "IOS",
             startedAt: Int64(start.timeIntervalSince1970 * 1000),
             endedAt: endedAt,
             distanceM: distanceM,

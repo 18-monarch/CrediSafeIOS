@@ -5,11 +5,24 @@ struct AuthRequest: Encodable {
     let email: String?
     let password: String?
     let name: String?
+    let platform: String
 }
 
 struct RefreshRequest: Encodable {
     let deviceId: String
     let refreshToken: String
+}
+
+struct DeleteAccountRequest: Encodable {
+    let confirmation: String
+    let password: String?
+}
+
+struct DeleteAccountResponse: Decodable {
+    let deleted: Bool
+    let deletedJourneyCount: Int
+    let linkedWebsiteAccountRemains: Bool
+    let message: String
 }
 
 struct AuthResponse: Decodable {
@@ -20,10 +33,35 @@ struct AuthResponse: Decodable {
     let refreshExpiresIn: Int?
 }
 
+struct PlatformReadinessResponse: Decodable {
+    let status: String
+    let database: String
+    let authReady: Bool?
+    let platformColumnsReady: Bool?
+    let webAccountDataReady: Bool?
+    let version: String?
+    
+    var supportsIOSPlatformSessions: Bool {
+        status == "ok" &&
+        database == "ok" &&
+        authReady == true &&
+        platformColumnsReady == true &&
+        webAccountDataReady == true
+    }
+}
+
 struct AccountResponse: Decodable {
     let account: AccountIdentity
+    let progression: AccountProgression?
     let website: WebsiteConnection
     let checkedAt: String
+}
+
+struct AccountProgression: Decodable {
+    let totalXp: Int
+    let rewardPoints: Int
+    let currentLevel: Int
+    let verifiedTripCount: Int
 }
 
 struct AccountIdentity: Decodable {
@@ -174,9 +212,49 @@ struct TripEvent: Codable {
     let detail: String?
 }
 
+enum TripPlatformPolicy {
+    static let legacyReplayBlockedMessage =
+        "This saved journey predates iOS platform provenance. It remains on this iPhone and will not be replayed under a different platform session. Record a new iOS journey; this local record has not been deleted."
+
+    static func canUpload(sourcePlatform: String?, sessionPlatform: String) -> Bool {
+        guard let sourcePlatform else { return false }
+        return sourcePlatform.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            == sessionPlatform.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+}
+
+enum TripSyncStatePolicy {
+    static func isRetryable(_ state: String, includeServerPending: Bool = false) -> Bool {
+        let standard = ["PENDING", "FAILED", "SERVER_RETRY"]
+        return standard.contains(state) || (includeServerPending && state == "SERVER_PENDING")
+    }
+
+    static func inFlightState(for originalState: String) -> String {
+        originalState == "SERVER_PENDING" ? "SERVER_PENDING_SYNCING" : "SYNCING"
+    }
+
+    static func failureState(for originalState: String) -> String {
+        originalState == "SERVER_PENDING" || originalState == "SERVER_PENDING_SYNCING"
+            ? "SERVER_PENDING"
+            : "FAILED"
+    }
+
+    static func recoveredState(for interruptedState: String) -> String? {
+        switch interruptedState {
+        case "RECORDING": return "INTERRUPTED"
+        case "SYNCING": return "FAILED"
+        case "SERVER_PENDING_SYNCING": return "SERVER_PENDING"
+        default: return nil
+        }
+    }
+}
+
 struct TripDraft: Codable, Identifiable {
     let id: String
     var userId: String? = nil
+    /// Origin recorded when the journey is created. Nil means a legacy draft
+    /// whose platform cannot be safely inferred.
+    var sourcePlatform: String? = nil
     let startedAt: Int64
     var endedAt: Int64?
     var distanceM: Double

@@ -2,19 +2,73 @@ import Foundation
 
 final class APIClient {
     static let shared = APIClient()
-    let baseURL = URL(string: "https://credisafeandroid.onrender.com/v1/")!
+    let baseURL: URL
 
     private let session: URLSession
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, baseURL: URL? = nil) {
         self.session = session
+        let configuredBaseURL = Bundle.main.object(forInfoDictionaryKey: "CrediSafeAPIBaseURL") as? String
+        self.baseURL = baseURL
+            ?? configuredBaseURL.flatMap { URL(string: $0) }
+            ?? URL(string: "https://credisafeandroid.onrender.com/v1/")!
         self.encoder = JSONEncoder()
         self.encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         self.decoder = JSONDecoder()
         // The trip-list endpoint uses snake_case and ServerTrip declares explicit
         // CodingKeys. Other API responses use camelCase. Do not double-convert keys.
+    }
+
+    /// Resolves the health endpoint outside the /v1 API prefix. The response
+    /// is a release gate: an old Android-only backend must never accept iOS
+    /// evidence and silently attribute it as Android.
+    static func platformReadinessURL(for apiBaseURL: URL) throws -> URL {
+        guard var components = URLComponents(url: apiBaseURL, resolvingAgainstBaseURL: false) else {
+            throw CrediSafeError.invalidResponse
+        }
+        var segments = components.path.split(separator: "/").map(String.init)
+        if segments.last == "v1" { segments.removeLast() }
+        components.path = "/" + (segments + ["health"]).joined(separator: "/")
+        components.query = nil
+        components.fragment = nil
+        guard let url = components.url else { throw CrediSafeError.invalidResponse }
+        return url
+    }
+
+    func checkPlatformReadiness() async throws -> PlatformReadinessResponse {
+        let url = try Self.platformReadinessURL(for: baseURL)
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw CrediSafeError.invalidResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw CrediSafeError.server(
+                "CrediSafe's server is not ready for iOS yet (HTTP \(http.statusCode)). Your local journeys remain on this iPhone."
+            )
+        }
+
+        let readiness: PlatformReadinessResponse
+        do {
+            readiness = try decoder.decode(PlatformReadinessResponse.self, from: data)
+        } catch {
+            throw CrediSafeError.server(
+                "This CrediSafe server does not publish the iOS platform-readiness contract. Sign-in and uploads are paused; your local journeys are preserved."
+            )
+        }
+        guard readiness.supportsIOSPlatformSessions else {
+            throw CrediSafeError.server(
+                "The CrediSafe backend is not yet migrated for iOS platform sessions and account data. Sign-in and uploads are paused; no journey evidence has been sent."
+            )
+        }
+        return readiness
     }
 
     func get<T: Decodable>(_ path: String, token: String, query: [URLQueryItem] = []) async throws -> T {

@@ -16,6 +16,8 @@
     <string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>CrediSafeAPIBaseURL</key>
+    <string>$(CREDISAFE_API_BASE_URL)</string>
     <key>CFBundleDisplayName</key>
     <string>CrediSafe</string>
     <key>CFBundleName</key>

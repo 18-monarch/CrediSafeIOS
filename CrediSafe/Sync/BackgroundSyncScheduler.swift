@@ -30,39 +30,38 @@ final class BackgroundSyncScheduler {
     private func handle(_ task: BGProcessingTask) {
         let work = Task {
             var success = false
+            var shouldReschedule = false
             defer {
                 task.setTaskCompleted(success: success)
-                self.schedule()
+                if shouldReschedule { self.schedule() }
             }
-            do {
-                guard let refreshToken = KeychainStore.load("refresh"),
-                      let storedUserId = UserDefaults.standard.string(forKey: "credisafe_user_id") else {
-                    return
-                }
-                let response: AuthResponse = try await APIClient.shared.post(
-                    "auth/refresh",
-                    body: RefreshRequest(deviceId: KeychainStore.deviceId, refreshToken: refreshToken)
-                )
-                guard response.userId == storedUserId else {
-                    throw CrediSafeError.notAuthenticated
-                }
-                try KeychainStore.save(response.accessToken, account: "access")
-                if let next = response.refreshToken {
-                    try KeychainStore.save(next, account: "refresh")
-                }
-                UserDefaults.standard.set(
-                    Date(timeIntervalSinceNow: TimeInterval(response.expiresIn)),
-                    forKey: "credisafe_access_expiry"
-                )
-                let outcomes = await SyncEngine.syncPending(
-                    token: response.accessToken,
-                    userId: response.userId
-                )
-                success = outcomes.values.allSatisfy {
-                    $0 == "SYNCED" || $0 == "SERVER_REJECTED" || $0 == "SERVER_PENDING"
-                }
-            } catch {
-                success = false
+
+            // Refresh tokens rotate server-side. Do not run a second, independent
+            // refresh flow in the background: the foreground AppModel owns the
+            // single-flight refresh and persists the rotated credentials.
+            guard let session = KeychainStore.loadBackgroundSession(),
+                  session.expiresAt.timeIntervalSinceNow > 60 else {
+                return
+            }
+
+            // Background work must perform the same server-side compatibility
+            // gate as foreground sign-in/sync. A legacy production API must not
+            // receive iOS evidence under its Android-default behavior.
+            _ = try await APIClient.shared.checkPlatformReadiness()
+
+            shouldReschedule = true
+            // Re-read the single atomic envelope before starting network work.
+            // Never pair a Keychain token with a separately updated owner value.
+            guard KeychainStore.loadBackgroundSession() == session else {
+                return
+            }
+
+            let outcomes = await SyncEngine.syncPending(
+                token: session.accessToken,
+                userId: session.userId
+            )
+            success = outcomes.values.allSatisfy {
+                $0 == "SYNCED" || $0 == "SERVER_REJECTED" || $0 == "SERVER_PENDING"
             }
         }
         task.expirationHandler = { work.cancel() }
